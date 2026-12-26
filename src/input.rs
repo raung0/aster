@@ -1,0 +1,249 @@
+use eframe::egui::{self, Vec2};
+/// egui-winit handles native wheel phases/pixel deltas and native pinch events
+/// exposed by winit. The fallback is a short inactivity timeout where no phase
+/// is forwarded (notably mouse wheels and several Linux compositors).
+pub struct Gestures {
+    pub pan: Vec2,
+    pub zoom: f32,
+    pub active: bool,
+    pub released: bool,
+    pub back: bool,
+    pub swipe_released: bool,
+    pub swipe_active: bool,
+    pub swipe_cancelled: bool,
+    pub pinch_cancelled: bool,
+    pub swipe_delta: f32,
+    pub swipe_velocity: f32,
+    pub menu: bool,
+    pub sheet_delta: f32,
+    pub sheet_active: bool,
+    pub sheet_released: bool,
+}
+pub struct Adapter {
+    idle: f32,
+    moving: bool,
+    wheel_idle: f32,
+    wheel_active: bool,
+    wheel_axis: Option<bool>,
+    swipe_x: f32,
+    swipe_latched: bool,
+    swipe_velocity: f32,
+}
+impl Default for Adapter {
+    fn default() -> Self {
+        Self {
+            idle: 1.,
+            moving: false,
+            wheel_idle: 1.,
+            wheel_active: false,
+            wheel_axis: None,
+            swipe_x: 0.,
+            swipe_latched: false,
+            swipe_velocity: 0.,
+        }
+    }
+}
+impl Adapter {
+    pub fn read(&mut self, ctx: &egui::Context, dt: f32, _overlay: bool) -> Gestures {
+        let (zoom, menu, back, motion, wheel) = ctx.input(|i| {
+            let zoom = i.zoom_delta();
+            (
+                zoom,
+                i.pointer.button_pressed(egui::PointerButton::Secondary)
+                    || i.key_pressed(egui::Key::Tab),
+                i.key_pressed(egui::Key::Escape),
+                {
+                    let mut raw = None;
+                    for event in &i.events {
+                        if let egui::Event::MouseMoved(delta) = event {
+                            *raw.get_or_insert(Vec2::ZERO) += *delta;
+                        }
+                    }
+                    raw.unwrap_or_else(|| i.pointer.delta())
+                },
+                i.raw_scroll_delta,
+            )
+        });
+        let (scroll_phase, pinch_phase) = native_phases();
+        let wheel = if scroll_phase.momentum { Vec2::ZERO } else { wheel };
+        let zoom = if zoom.is_finite() && zoom > 0.0 {
+            zoom.clamp(0.3, 3.0)
+        } else {
+            1.
+        };
+        let mut pan = motion;
+        if !pan.x.is_finite() || !pan.y.is_finite() {
+            pan = Vec2::ZERO;
+        }
+        if (zoom - 1.).abs() > 0.001 {
+            pan = Vec2::ZERO;
+        }
+        let was_wheel = self.wheel_active;
+        let mut sheet_delta = 0.;
+        let mut swipe_released = false;
+        let mut swipe_delta = 0.;
+        if wheel.length_sq() > 0.01 {
+            self.wheel_idle = 0.;
+            if (zoom - 1.).abs() > 0.001 {
+                self.swipe_latched = true;
+            } else if !self.swipe_latched {
+                let horizontal = *self.wheel_axis.get_or_insert(wheel.x.abs() > wheel.y.abs());
+                if horizontal {
+                    swipe_delta = wheel.x / 180.;
+                    self.swipe_x = (self.swipe_x + wheel.x).clamp(0., 180.);
+                    let weight = 1. - (-dt.max(0.001) / 0.035).exp();
+                    self.swipe_velocity += (swipe_delta / dt.max(0.008) - self.swipe_velocity) * weight;
+                } else {
+                    self.wheel_active = true;
+                    sheet_delta = wheel.y;
+                }
+            }
+            pan = Vec2::ZERO;
+        } else {
+            self.wheel_idle += dt;
+            if !scroll_phase.known && self.wheel_idle > 0.085 { self.wheel_active = false; }
+            if !scroll_phase.known && self.wheel_idle > 0.115 && self.wheel_axis == Some(true) && !self.swipe_latched {
+                swipe_released = true;
+                self.swipe_latched = true;
+            }
+            if !scroll_phase.known && self.wheel_idle > 0.22 {
+                self.wheel_axis = None;
+                self.swipe_x = 0.;
+                self.swipe_velocity = 0.;
+                self.swipe_latched = false;
+            }
+        }
+        if scroll_phase.active && wheel.length_sq() <= 0.01 {
+            self.swipe_velocity *= (-dt / 0.05).exp();
+        }
+        if scroll_phase.ended {
+            swipe_released = self.wheel_axis == Some(true);
+            self.wheel_active = false;
+            self.wheel_axis = None;
+            self.swipe_latched = false;
+            self.swipe_x = 0.;
+        }
+        let was = self.moving;
+        if pan.length_sq() > 0.01 || (zoom - 1.).abs() > 0.001 {
+            self.idle = 0.;
+            self.moving = true;
+        } else {
+            self.idle += dt;
+            if !pinch_phase.active && self.idle > 0.115 {
+                self.moving = false;
+            }
+        }
+        if pinch_phase.ended { self.moving = false; }
+        Gestures {
+            pan,
+            zoom,
+            active: self.moving,
+            released: (was || pinch_phase.ended) && !self.moving,
+            back,
+            swipe_released,
+            swipe_active: self.wheel_axis == Some(true) && !self.swipe_latched && (scroll_phase.active || (!scroll_phase.known && self.wheel_idle <= 0.115)),
+            swipe_cancelled: scroll_phase.cancelled,
+            pinch_cancelled: pinch_phase.cancelled,
+            swipe_delta,
+            swipe_velocity: self.swipe_velocity,
+            menu,
+            sheet_delta,
+            sheet_active: self.wheel_active,
+            sheet_released: was_wheel && !self.wheel_active,
+        }
+    }
+}
+
+// AppKit supplies physical gesture phases, unlike egui's aggregated scroll delta.
+// Observe events before winit translates them; always forward the original event.
+#[derive(Clone, Copy, Default)]
+struct Phase {
+    active: bool,
+    ended: bool,
+    cancelled: bool,
+    known: bool,
+    momentum: bool,
+}
+#[cfg(target_os = "macos")]
+mod native {
+    use super::Phase;
+    use std::{ffi::{c_char, c_void}, sync::{Mutex, OnceLock}};
+    type Obj = *mut c_void;
+    type SendEvent = unsafe extern "C" fn(Obj, Obj, Obj);
+    static ORIGINAL: OnceLock<SendEvent> = OnceLock::new();
+    static PHASES: Mutex<(Phase, Phase)> = Mutex::new((Phase { active: false, ended: false, cancelled: false, known: false, momentum: false }, Phase { active: false, ended: false, cancelled: false, known: false, momentum: false }));
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_getClass(name: *const c_char) -> Obj;
+        fn sel_registerName(name: *const c_char) -> Obj;
+        fn object_getClass(obj: Obj) -> Obj;
+        fn class_getInstanceMethod(cls: Obj, sel: Obj) -> Obj;
+        fn method_getImplementation(method: Obj) -> SendEvent;
+        fn method_getTypeEncoding(method: Obj) -> *const c_char;
+        fn class_replaceMethod(cls: Obj, sel: Obj, imp: SendEvent, types: *const c_char) -> Obj;
+        fn objc_msgSend();
+    }
+    unsafe fn selector(name: &[u8]) -> Obj { sel_registerName(name.as_ptr().cast()) }
+    unsafe fn number(obj: Obj, name: &[u8]) -> usize {
+        let send: unsafe extern "C" fn(Obj, Obj) -> usize = std::mem::transmute(objc_msgSend as *const ());
+        send(obj, selector(name))
+    }
+    unsafe extern "C" fn observe(app: Obj, cmd: Obj, event: Obj) {
+        let kind = number(event, b"type\0");
+        if kind == 22 || kind == 30 {
+            let phase = number(event, b"phase\0");
+            let momentum = if kind == 22 { number(event, b"momentumPhase\0") } else { 0 };
+            if let Ok(mut pair) = PHASES.lock() {
+                let state = if kind == 22 { &mut pair.0 } else { &mut pair.1 };
+                state.momentum = momentum != 0;
+                if momentum == 0 {
+                    if phase & (1 | 2 | 4 | 32) != 0 {
+                        state.known = true;
+                        state.active = true;
+                    }
+                    if phase & (8 | 16) != 0 {
+                        state.known = true;
+                        state.active = false;
+                        state.ended = true;
+                        state.cancelled = phase & 16 != 0;
+                    }
+                    if phase == 0 && !state.active && !state.ended { state.known = false; }
+                }
+            }
+        }
+        if let Some(original) = ORIGINAL.get() { original(app, cmd, event); }
+    }
+    pub fn install() {
+        unsafe {
+            let cls = objc_getClass(c"NSApplication".as_ptr().cast());
+            if cls.is_null() { return; }
+            let send: unsafe extern "C" fn(Obj, Obj) -> Obj = std::mem::transmute(objc_msgSend as *const ());
+            let app = send(cls, selector(b"sharedApplication\0"));
+            if app.is_null() { return; }
+            let cls = object_getClass(app);
+            let sel = selector(b"sendEvent:\0");
+            let method = class_getInstanceMethod(cls, sel);
+            if method.is_null() { return; }
+            if ORIGINAL.set(method_getImplementation(method)).is_ok() {
+                class_replaceMethod(cls, sel, observe, method_getTypeEncoding(method));
+            }
+        }
+    }
+    pub fn read() -> (Phase, Phase) {
+        let mut pair = PHASES.lock().unwrap_or_else(|e| e.into_inner());
+        let result = *pair;
+        pair.0.ended = false; pair.0.cancelled = false;
+        pair.1.ended = false; pair.1.cancelled = false;
+        result
+    }
+}
+pub fn install_native_phases() {
+    #[cfg(target_os = "macos")]
+    native::install();
+}
+fn native_phases() -> (Phase, Phase) {
+    #[cfg(target_os = "macos")]
+    { native::read() }
+    #[cfg(not(target_os = "macos"))]
+    { (Phase::default(), Phase::default()) }
+}
