@@ -7,6 +7,7 @@ pub struct Gestures {
     pub zoom: f32,
     pub active: bool,
     pub released: bool,
+    pub finger_released: bool,
     pub back: bool,
     pub swipe_released: bool,
     pub swipe_active: bool,
@@ -65,6 +66,10 @@ impl Adapter {
             )
         });
         let (scroll_phase, pinch_phase) = native_phases();
+        #[cfg(target_os = "macos")]
+        let finger_released = native::finger_release();
+        #[cfg(not(target_os = "macos"))]
+        let finger_released = false;
         let wheel = if scroll_phase.momentum { Vec2::ZERO } else { wheel };
         let zoom = if zoom.is_finite() && zoom > 0.0 {
             zoom.clamp(0.3, 3.0)
@@ -139,6 +144,7 @@ impl Adapter {
             zoom,
             active: self.moving,
             released: (was || pinch_phase.ended) && !self.moving,
+            finger_released,
             back,
             swipe_released,
             swipe_active: self.wheel_axis == Some(true) && !self.swipe_latched && (scroll_phase.active || (!scroll_phase.known && self.wheel_idle <= 0.115)),
@@ -170,6 +176,37 @@ mod native {
     use std::{ffi::{c_char, c_void}, sync::{Mutex, OnceLock}};
     type Obj = *mut c_void;
     type SendEvent = unsafe extern "C" fn(Obj, Obj, Obj);
+    static TOUCH_END: OnceLock<SendEvent> = OnceLock::new();
+    static FINGER_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    unsafe extern "C" fn touch_end(view: Obj, cmd: Obj, event: Obj) {
+        let send: unsafe extern "C" fn(Obj, Obj, usize, Obj) -> Obj = std::mem::transmute(objc_msgSend as *const ());
+        // NSTouchPhaseTouching = began | moved | stationary.
+        let remaining = send(event, selector(b"touchesMatchingPhase:inView:\0"), 7, view);
+        if !remaining.is_null() && number(remaining, b"count\0") == 0 {
+            FINGER_UP.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(original) = TOUCH_END.get() { original(view, cmd, event); }
+    }
+    pub fn finger_release() -> bool {
+        unsafe {
+            let send: unsafe extern "C" fn(Obj, Obj) -> Obj = std::mem::transmute(objc_msgSend as *const ());
+            let app = send(objc_getClass(c"NSApplication".as_ptr()), selector(b"sharedApplication\0"));
+            let window = send(app, selector(b"keyWindow\0"));
+            let view = send(window, selector(b"contentView\0"));
+            if !view.is_null() {
+                let cls = object_getClass(view);
+                let sel = selector(b"touchesEndedWithEvent:\0");
+                let method = class_getInstanceMethod(cls, sel);
+                if !method.is_null() && TOUCH_END.set(method_getImplementation(method)).is_ok() {
+                    class_replaceMethod(cls, sel, touch_end, method_getTypeEncoding(method));
+                }
+                let set: unsafe extern "C" fn(Obj, Obj, usize) = std::mem::transmute(objc_msgSend as *const ());
+                set(view, selector(b"setAllowedTouchTypes:\0"), 2);
+                set(view, selector(b"setWantsRestingTouches:\0"), 1);
+            }
+        }
+        FINGER_UP.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
     static ORIGINAL: OnceLock<SendEvent> = OnceLock::new();
     static PHASES: Mutex<(Phase, Phase)> = Mutex::new((Phase { active: false, ended: false, cancelled: false, known: false, momentum: false }, Phase { active: false, ended: false, cancelled: false, known: false, momentum: false }));
     #[link(name = "objc")]

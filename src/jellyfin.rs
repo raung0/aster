@@ -339,6 +339,26 @@ impl Jellyfin {
             &[("UserId", &self.user)],
         )
     }
+    pub fn trickplay_preview(&self, id: &str, second: i64) -> Result<image::RgbaImage> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Tile { width: u32, height: u32, tile_width: u32, tile_height: u32, interval: u64, thumbnail_count: u64 }
+        let metadata: serde_json::Value = self.get(&format!("Items/{id}"), &[("userId", &self.user), ("fields", "Trickplay")])?;
+        let sources = metadata.get("Trickplay").and_then(|v| v.as_object()).ok_or("No trickplay")?;
+        let widths = sources.get(id).or_else(|| sources.values().next()).and_then(|v| v.as_object()).ok_or("No trickplay source")?;
+        let (width, tile) = widths.iter().filter_map(|(w, v)| Some((w.parse::<u32>().ok()?, serde_json::from_value::<Tile>(v.clone()).ok()?))).min_by_key(|(w, _)| w.abs_diff(320)).ok_or("No trickplay tiles")?;
+        if tile.interval == 0 || tile.thumbnail_count == 0 || tile.tile_width == 0 || tile.tile_height == 0 || tile.width == 0 || tile.height == 0 { return Err("Invalid trickplay metadata".into()); }
+        let frame = ((second.max(0) as u64).saturating_mul(1000) / tile.interval).min(tile.thumbnail_count - 1);
+        let per_sheet = u64::from(tile.tile_width) * u64::from(tile.tile_height);
+        let sheet = frame / per_sheet;
+        let offset = frame % per_sheet;
+        let bytes = self.http.get(self.url(&format!("Videos/{id}/Trickplay/{width}/{sheet}.jpg"))?).header(AUTHORIZATION, self.authorization()).send().map_err(|e| e.without_url().to_string())?.error_for_status().map_err(|e| e.without_url().to_string())?.bytes().map_err(|e| e.to_string())?;
+        let image = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.to_rgba8();
+        let x = (offset % u64::from(tile.tile_width)) * u64::from(tile.width);
+        let y = (offset / u64::from(tile.tile_width)) * u64::from(tile.height);
+        if x + u64::from(tile.width) > u64::from(image.width()) || y + u64::from(tile.height) > u64::from(image.height()) { return Err("Invalid trickplay sheet".into()); }
+        Ok(image::imageops::crop_imm(&image, x as u32, y as u32, tile.width, tile.height).to_image())
+    }
     pub fn image(&self, id: &str, kind: &str, width: u32, tag: &str) -> Result<image::RgbaImage> {
         use std::hash::{Hash, Hasher};
         let root = if cfg!(target_os = "macos") {

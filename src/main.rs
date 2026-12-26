@@ -51,6 +51,7 @@ enum Reply {
     Trailer(String, JResult<Vec<Item>>),
     Image(String, JResult<ColorImage>),
     Notice(JResult<()>),
+    ScrubPreview(u64, i64, JResult<ColorImage>),
     Playlists(u64, JResult<Vec<Item>>),
 }
 enum ImageJob {
@@ -191,6 +192,7 @@ struct App {
     focus_pan: Vec2,
     pinch_latched: bool,
     grid_pinch_zoom: bool,
+    grid_touch_pan: bool,
     back_preview: Spring,
     back_swipe: bool,
     local_back_latched: bool,
@@ -241,6 +243,12 @@ struct App {
     volume_active: bool,
     scrub_active: bool,
     scrub_resume: bool,
+    scrub_target: f64,
+    scrub_generation: u64,
+    scrub_pending: bool,
+    scrub_requested: Option<i64>,
+    scrub_preview: Option<(i64, TextureHandle)>,
+    scrub_changed: f32,
     last: Instant,
     cursor_retry_at: Instant,
     cursor_focused: bool,
@@ -371,6 +379,7 @@ impl App {
             focus_pan: Vec2::ZERO,
             pinch_latched: false,
             grid_pinch_zoom: false,
+            grid_touch_pan: false,
             back_preview: Spring::new(0.),
             back_swipe: false,
             local_back_latched: false,
@@ -408,6 +417,8 @@ impl App {
             volume_active: false,
             scrub_active: false,
             scrub_resume: false,
+            scrub_target: 0., scrub_generation: 0, scrub_pending: false,
+            scrub_requested: None, scrub_preview: None, scrub_changed: 0.,
             last: Instant::now(),
             cursor_retry_at: Instant::now(),
             cursor_focused: false,
@@ -477,6 +488,7 @@ impl App {
         }
     }
     fn restore_grid(&mut self) {
+        self.grid_touch_pan = false;
         self.x.set(0.);
         self.y.set(0.);
         self.zoom.set(1.);
@@ -745,9 +757,12 @@ impl App {
         self.page = self.from_player;
         self.trailer_requested = true;
     }
-    fn finish_scrub(&mut self) {
+    fn finish_scrub(&mut self, commit: bool) {
         if !self.scrub_active { return; }
         self.scrub_active = false;
+        self.scrub_generation = self.scrub_generation.wrapping_add(1);
+        self.scrub_preview = None;
+        if commit { if let Some(p) = &mut self.player { p.seek(self.scrub_target); } }
         if std::mem::take(&mut self.scrub_resume) {
             if let Some(p) = &mut self.player {
                 if p.cmd(&["set", "pause", "no"]).is_ok() { p.paused = false; }
@@ -759,7 +774,7 @@ impl App {
         if self.keyboard { self.keyboard = false; self.reset_keyboard(); return; }
         if self.language_menu.is_some() { self.close_language_menu(); return; }
         match self.page {
-            Page::Playing => { if self.scrub_active { self.finish_scrub(); } else if self.volume_active { self.volume_active = false; self.playback_pan = Vec2::ZERO; } else if self.track_popup.take().is_some() { self.playback_pan = Vec2::ZERO; } else { self.exit_play(ctx); } },
+            Page::Playing => { if self.scrub_active { self.finish_scrub(false); } else if self.volume_active { self.volume_active = false; self.playback_pan = Vec2::ZERO; } else if self.track_popup.take().is_some() { self.playback_pan = Vec2::ZERO; } else { self.exit_play(ctx); } },
             Page::Overview => {
                 if self.browsing {
                     ctx.data_mut(|d| d.remove::<GestureFocus>(Id::new("gesture-focus")));
@@ -970,6 +985,14 @@ impl App {
                     }
                 }
                 Reply::Playlists(_, Err(_)) => {}
+                Reply::ScrubPreview(generation, second, result) => {
+                    self.scrub_pending = false;
+                    if self.scrub_active && generation == self.scrub_generation {
+                        if let Ok(image) = result {
+                            self.scrub_preview = Some((second, ctx.load_texture("scrub-preview", image, TextureOptions::LINEAR)));
+                        }
+                    }
+                }
                 Reply::Notice(Err(e)) => self.notify(e),
                 Reply::Notice(Ok(())) => {}
             }
@@ -1319,7 +1342,7 @@ fn focus_glow(p: &Painter, id: Id, focused: bool) -> f32 {
     });
     let elapsed = (stopped.unwrap_or(time) - started).max(0.);
     let phase = elapsed * std::f64::consts::TAU / 2.4;
-    let pulse = 0.5 - 0.5 * phase.cos() as f32;
+    let pulse = 0.5 + 0.5 * phase.cos() as f32;
     let fade = stopped.map_or(1., |end| (1. - (time - end) / 0.16).clamp(0., 1.) as f32);
     if focused || fade > 0. {
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -1338,7 +1361,7 @@ fn label_with_glow_mode(p: &Painter, pos: Pos2, text: &str, size: f32, alpha: f3
     let galley = p.layout_no_wrap(text.to_owned(), FontId::proportional(size), white(alpha * if glow { 1. } else { 0.92 }));
     let anchor = Align2::LEFT_CENTER.anchor_size(pos, galley.size()).min;
     if glow || halo > 0.001 {
-        // Warm the texture even at the zero-intensity start of the pulse.
+        // Request the glow texture even when the pulse reaches zero.
         // Use the very same glyph mesh and origin as the foreground.
         if let Some((texture, rect, ready_alpha)) = text_glow(p, &galley, text, size) {
             p.image(texture.id(), rect.translate(anchor.to_vec2()), Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), white(alpha * halo * if pulse { 1. } else { ready_alpha }));
@@ -1890,6 +1913,7 @@ impl App {
             d.insert_temp(key, f);
         });
         if self.page == Page::Playing && g.menu { self.back(ctx); return; }
+        if self.page != Page::Grid || (g.zoom - 1.).abs() > 0.001 || g.swipe_active || g.sheet_active { self.grid_touch_pan = false; }
         match self.page {
             Page::Grid => {
                 if (g.zoom - 1.).abs() > 0.001 {
@@ -1905,9 +1929,11 @@ impl App {
                         pan.y / (210. * self.zoom.value * scale).max(10.));
                     self.x.target += delta.x;
                     self.y.target += delta.y;
-                    // Mouse motion has no physical finger-up phase. Keep the
-                    // fractional grid position when motion stops; a click or
-                    // keyboard navigation explicitly centers the chosen card.
+                    self.grid_touch_pan = true;
+                }
+                if g.finger_released && std::mem::take(&mut self.grid_touch_pan) {
+                    self.x.target = self.x.target.round();
+                    self.y.target = self.y.target.round();
                 }
                 if left {
                     self.x.target = self.x.target.round() - 1.;
@@ -2019,28 +2045,43 @@ impl App {
                             8 => self.action(ctx, Action::Audio),
                             9 if self.player.as_ref().is_some_and(|p| p.duration.is_finite() && p.duration > 0.) => {
                                     if self.scrub_active {
-                                        self.finish_scrub();
+                                        self.finish_scrub(true);
                                     } else if let Some(p) = &mut self.player {
                                         let resume = !p.paused;
                                         if p.cmd(&["set", "pause", "yes"]).is_ok() {
                                             p.paused = true;
                                             self.scrub_resume = resume;
                                             self.scrub_active = true;
+                                            self.scrub_target = p.position.clamp(0., p.duration);
+                                            self.scrub_generation = self.scrub_generation.wrapping_add(1);
+                                            self.scrub_requested = None;
+                                            self.scrub_preview = None;
+                                            self.scrub_changed = self.clock;
                                         }
                                     }
                             }
                             _ => {}
+                        }
+                    } else if self.scrub_active {
+                        let dx = g.pan.x as f64;
+                        let speed = dx.abs() / (dt as f64).max(0.008);
+                        let gain = (speed / 250.).clamp(1., 12.);
+                        let delta = dx * 0.12 * gain + 10. * (right as i32 - left as i32) as f64;
+                        if delta != 0. {
+                            if let Some(p) = &self.player {
+                                self.scrub_target = (self.scrub_target + delta).clamp(0., p.duration.max(0.));
+                                self.scrub_changed = self.clock;
+                            }
                         }
                     } else {
                         self.playback_pan += g.pan + vec2(50. * (right as i32 - left as i32) as f32, 50. * (down as i32 - up as i32) as f32);
                         if self.playback_pan.length() >= 30. {
                             let d = self.playback_pan;
                             self.playback_pan = Vec2::ZERO;
-                            if self.scrub_active || self.volume_active {
+                            if self.volume_active {
                                 if d.x.abs() >= d.y.abs() {
                                     if let Some(p) = &mut self.player {
-                                        if self.scrub_active { p.relative(10. * d.x.signum() as f64); }
-                                        else { p.set_volume(p.volume + 5. * d.x.signum() as f64); }
+                                        p.set_volume(p.volume + 5. * d.x.signum() as f64);
                                     }
                                 }
                             } else if d.y.abs() > d.x.abs() {
@@ -3396,7 +3437,7 @@ impl App {
             let galley = p.layout_no_wrap(caption.clone(), FontId::proportional(size), Color32::WHITE);
             player_focus_label(p, center + vec2(-galley.size().x / 2., 32. * s), &caption, size, a * if enabled { 1. } else { 0.24 }, glow);
         }
-        let pos = player.position;
+        let pos = if self.scrub_active { self.scrub_target } else { player.position };
         let duration = player.duration;
         let track = Rect::from_min_max(
             pos2(r.left() + 36. * s, r.bottom() - 130. * s),
@@ -3421,6 +3462,21 @@ impl App {
             }
         }
         p.circle_filled(thumb, thumb_radius, white(a));
+        if self.scrub_active {
+            let w = (200. * s).min(r.width() - 24. * s).max(1.);
+            let center = thumb.x.clamp(r.left() + w / 2., r.right() - w / 2.);
+            let bottom = track.top() - 42. * s;
+            let time_rect = Rect::from_center_size(pos2(center, bottom - 15. * s), vec2(w, 30. * s));
+            p.rect_filled(time_rect, 5., black(0.9 * a));
+            centered(p, time_rect, &clock_time(pos), 18. * s, white(a));
+            if let Some((second, texture)) = &self.scrub_preview {
+                if (*second - pos.floor() as i64).abs() <= 2 {
+                    let h = w * texture.size()[1] as f32 / texture.size()[0].max(1) as f32;
+                    let rect = Rect::from_min_size(pos2(center - w / 2., time_rect.top() - h - 4. * s), vec2(w, h));
+                    p.image(texture.id(), rect, Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), white(a));
+                }
+            }
+        }
         label(
             p,
             track.left_top() - vec2(0., 18. * s),
@@ -3514,6 +3570,19 @@ impl eframe::App for App {
         let old_scope = (self.page, self.keyboard);
         self.replies(ctx);
         self.controls_input(ctx, dt);
+        if self.page == Page::Playing && self.scrub_active && !self.scrub_pending && self.clock - self.scrub_changed >= 0.12 {
+            let second = self.scrub_target.floor() as i64;
+            if self.scrub_requested != Some(second) {
+                if let (Some(api), Some(item)) = (self.session.clone(), self.playback_item.clone()) {
+                    self.scrub_requested = Some(second);
+                    self.scrub_pending = true;
+                    let generation = self.scrub_generation;
+                    self.job(ctx, move || Reply::ScrubPreview(generation, second, api.trickplay_preview(&item.id, second).map(|img| {
+                        ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
+                    })));
+                }
+            }
+        }
         self.warm_menu(ctx);
         if !self.forward_drag { self.forward_preview.update(dt, 18.); }
         if old_scope != (self.page, self.keyboard) { ctx.data_mut(|d| d.remove::<GestureFocus>(Id::new("gesture-focus"))); self.focus_pan = Vec2::ZERO; }
