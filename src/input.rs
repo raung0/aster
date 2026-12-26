@@ -70,7 +70,11 @@ impl Adapter {
         let finger_released = native::finger_release();
         #[cfg(not(target_os = "macos"))]
         let finger_released = false;
-        let wheel = if scroll_phase.momentum { Vec2::ZERO } else { wheel };
+        let wheel = if scroll_phase.momentum {
+            Vec2::ZERO
+        } else {
+            wheel
+        };
         let zoom = if zoom.is_finite() && zoom > 0.0 {
             zoom.clamp(0.3, 3.0)
         } else {
@@ -97,7 +101,8 @@ impl Adapter {
                     swipe_delta = wheel.x / 180.;
                     self.swipe_x = (self.swipe_x + wheel.x).clamp(0., 180.);
                     let weight = 1. - (-dt.max(0.001) / 0.035).exp();
-                    self.swipe_velocity += (swipe_delta / dt.max(0.008) - self.swipe_velocity) * weight;
+                    self.swipe_velocity +=
+                        (swipe_delta / dt.max(0.008) - self.swipe_velocity) * weight;
                 } else {
                     self.wheel_active = true;
                     sheet_delta = wheel.y;
@@ -106,8 +111,14 @@ impl Adapter {
             pan = Vec2::ZERO;
         } else {
             self.wheel_idle += dt;
-            if !scroll_phase.known && self.wheel_idle > 0.085 { self.wheel_active = false; }
-            if !scroll_phase.known && self.wheel_idle > 0.115 && self.wheel_axis == Some(true) && !self.swipe_latched {
+            if !scroll_phase.known && self.wheel_idle > 0.085 {
+                self.wheel_active = false;
+            }
+            if !scroll_phase.known
+                && self.wheel_idle > 0.115
+                && self.wheel_axis == Some(true)
+                && !self.swipe_latched
+            {
                 swipe_released = true;
                 self.swipe_latched = true;
             }
@@ -138,7 +149,9 @@ impl Adapter {
                 self.moving = false;
             }
         }
-        if pinch_phase.ended { self.moving = false; }
+        if pinch_phase.ended {
+            self.moving = false;
+        }
         Gestures {
             pan,
             zoom,
@@ -147,7 +160,9 @@ impl Adapter {
             finger_released,
             back,
             swipe_released,
-            swipe_active: self.wheel_axis == Some(true) && !self.swipe_latched && (scroll_phase.active || (!scroll_phase.known && self.wheel_idle <= 0.115)),
+            swipe_active: self.wheel_axis == Some(true)
+                && !self.swipe_latched
+                && (scroll_phase.active || (!scroll_phase.known && self.wheel_idle <= 0.115)),
             swipe_cancelled: scroll_phase.cancelled,
             pinch_cancelled: pinch_phase.cancelled,
             swipe_delta,
@@ -173,24 +188,34 @@ struct Phase {
 #[cfg(target_os = "macos")]
 mod native {
     use super::Phase;
-    use std::{ffi::{c_char, c_void}, sync::{Mutex, OnceLock}};
+    use std::{
+        ffi::{c_char, c_void},
+        sync::{Mutex, OnceLock},
+    };
     type Obj = *mut c_void;
     type SendEvent = unsafe extern "C" fn(Obj, Obj, Obj);
     static TOUCH_END: OnceLock<SendEvent> = OnceLock::new();
     static FINGER_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     unsafe extern "C" fn touch_end(view: Obj, cmd: Obj, event: Obj) {
-        let send: unsafe extern "C" fn(Obj, Obj, usize, Obj) -> Obj = std::mem::transmute(objc_msgSend as *const ());
+        let send: unsafe extern "C" fn(Obj, Obj, usize, Obj) -> Obj =
+            std::mem::transmute(objc_msgSend as *const ());
         // NSTouchPhaseTouching = began | moved | stationary.
         let remaining = send(event, selector(b"touchesMatchingPhase:inView:\0"), 7, view);
         if !remaining.is_null() && number(remaining, b"count\0") == 0 {
             FINGER_UP.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        if let Some(original) = TOUCH_END.get() { original(view, cmd, event); }
+        if let Some(original) = TOUCH_END.get() {
+            original(view, cmd, event);
+        }
     }
     pub fn finger_release() -> bool {
         unsafe {
-            let send: unsafe extern "C" fn(Obj, Obj) -> Obj = std::mem::transmute(objc_msgSend as *const ());
-            let app = send(objc_getClass(c"NSApplication".as_ptr()), selector(b"sharedApplication\0"));
+            let send: unsafe extern "C" fn(Obj, Obj) -> Obj =
+                std::mem::transmute(objc_msgSend as *const ());
+            let app = send(
+                objc_getClass(c"NSApplication".as_ptr()),
+                selector(b"sharedApplication\0"),
+            );
             let window = send(app, selector(b"keyWindow\0"));
             let view = send(window, selector(b"contentView\0"));
             if !view.is_null() {
@@ -200,7 +225,8 @@ mod native {
                 if !method.is_null() && TOUCH_END.set(method_getImplementation(method)).is_ok() {
                     class_replaceMethod(cls, sel, touch_end, method_getTypeEncoding(method));
                 }
-                let set: unsafe extern "C" fn(Obj, Obj, usize) = std::mem::transmute(objc_msgSend as *const ());
+                let set: unsafe extern "C" fn(Obj, Obj, usize) =
+                    std::mem::transmute(objc_msgSend as *const ());
                 set(view, selector(b"setAllowedTouchTypes:\0"), 2);
                 set(view, selector(b"setWantsRestingTouches:\0"), 1);
             }
@@ -208,7 +234,22 @@ mod native {
         FINGER_UP.swap(false, std::sync::atomic::Ordering::Relaxed)
     }
     static ORIGINAL: OnceLock<SendEvent> = OnceLock::new();
-    static PHASES: Mutex<(Phase, Phase)> = Mutex::new((Phase { active: false, ended: false, cancelled: false, known: false, momentum: false }, Phase { active: false, ended: false, cancelled: false, known: false, momentum: false }));
+    static PHASES: Mutex<(Phase, Phase)> = Mutex::new((
+        Phase {
+            active: false,
+            ended: false,
+            cancelled: false,
+            known: false,
+            momentum: false,
+        },
+        Phase {
+            active: false,
+            ended: false,
+            cancelled: false,
+            known: false,
+            momentum: false,
+        },
+    ));
     #[link(name = "objc")]
     extern "C" {
         fn objc_getClass(name: *const c_char) -> Obj;
@@ -220,16 +261,23 @@ mod native {
         fn class_replaceMethod(cls: Obj, sel: Obj, imp: SendEvent, types: *const c_char) -> Obj;
         fn objc_msgSend();
     }
-    unsafe fn selector(name: &[u8]) -> Obj { sel_registerName(name.as_ptr().cast()) }
+    unsafe fn selector(name: &[u8]) -> Obj {
+        sel_registerName(name.as_ptr().cast())
+    }
     unsafe fn number(obj: Obj, name: &[u8]) -> usize {
-        let send: unsafe extern "C" fn(Obj, Obj) -> usize = std::mem::transmute(objc_msgSend as *const ());
+        let send: unsafe extern "C" fn(Obj, Obj) -> usize =
+            std::mem::transmute(objc_msgSend as *const ());
         send(obj, selector(name))
     }
     unsafe extern "C" fn observe(app: Obj, cmd: Obj, event: Obj) {
         let kind = number(event, b"type\0");
         if kind == 22 || kind == 30 {
             let phase = number(event, b"phase\0");
-            let momentum = if kind == 22 { number(event, b"momentumPhase\0") } else { 0 };
+            let momentum = if kind == 22 {
+                number(event, b"momentumPhase\0")
+            } else {
+                0
+            };
             if let Ok(mut pair) = PHASES.lock() {
                 let state = if kind == 22 { &mut pair.0 } else { &mut pair.1 };
                 state.momentum = momentum != 0;
@@ -244,23 +292,34 @@ mod native {
                         state.ended = true;
                         state.cancelled = phase & 16 != 0;
                     }
-                    if phase == 0 && !state.active && !state.ended { state.known = false; }
+                    if phase == 0 && !state.active && !state.ended {
+                        state.known = false;
+                    }
                 }
             }
         }
-        if let Some(original) = ORIGINAL.get() { original(app, cmd, event); }
+        if let Some(original) = ORIGINAL.get() {
+            original(app, cmd, event);
+        }
     }
     pub fn install() {
         unsafe {
             let cls = objc_getClass(c"NSApplication".as_ptr().cast());
-            if cls.is_null() { return; }
-            let send: unsafe extern "C" fn(Obj, Obj) -> Obj = std::mem::transmute(objc_msgSend as *const ());
+            if cls.is_null() {
+                return;
+            }
+            let send: unsafe extern "C" fn(Obj, Obj) -> Obj =
+                std::mem::transmute(objc_msgSend as *const ());
             let app = send(cls, selector(b"sharedApplication\0"));
-            if app.is_null() { return; }
+            if app.is_null() {
+                return;
+            }
             let cls = object_getClass(app);
             let sel = selector(b"sendEvent:\0");
             let method = class_getInstanceMethod(cls, sel);
-            if method.is_null() { return; }
+            if method.is_null() {
+                return;
+            }
             if ORIGINAL.set(method_getImplementation(method)).is_ok() {
                 class_replaceMethod(cls, sel, observe, method_getTypeEncoding(method));
             }
@@ -269,8 +328,10 @@ mod native {
     pub fn read() -> (Phase, Phase) {
         let mut pair = PHASES.lock().unwrap_or_else(|e| e.into_inner());
         let result = *pair;
-        pair.0.ended = false; pair.0.cancelled = false;
-        pair.1.ended = false; pair.1.cancelled = false;
+        pair.0.ended = false;
+        pair.0.cancelled = false;
+        pair.1.ended = false;
+        pair.1.cancelled = false;
         result
     }
 }
@@ -280,7 +341,11 @@ pub fn install_native_phases() {
 }
 fn native_phases() -> (Phase, Phase) {
     #[cfg(target_os = "macos")]
-    { native::read() }
+    {
+        native::read()
+    }
     #[cfg(not(target_os = "macos"))]
-    { (Phase::default(), Phase::default()) }
+    {
+        (Phase::default(), Phase::default())
+    }
 }

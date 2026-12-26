@@ -214,7 +214,10 @@ impl Core {
         self.cmd(&["set", "mute", if trailer { "yes" } else { "no" }])?;
         self.cmd(&["set", "pause", "no"])?;
         let result = self.cmd(&["loadfile", url, "replace"]);
-        if result.is_err() { self.opening = false; self.seek_on_load = None; }
+        if result.is_err() {
+            self.opening = false;
+            self.seek_on_load = None;
+        }
         result
     }
     fn keep_display_awake(&mut self, awake: bool) {
@@ -223,26 +226,48 @@ impl Core {
             use std::ffi::c_void;
             #[link(name = "IOKit", kind = "framework")]
             extern "C" {
-                fn IOPMAssertionCreateWithName(kind: *const c_void, level: u32,
-                    name: *const c_void, id: *mut u32) -> i32;
+                fn IOPMAssertionCreateWithName(
+                    kind: *const c_void,
+                    level: u32,
+                    name: *const c_void,
+                    id: *mut u32,
+                ) -> i32;
                 fn IOPMAssertionRelease(id: u32) -> i32;
             }
             #[link(name = "CoreFoundation", kind = "framework")]
             extern "C" {
-                fn CFStringCreateWithCString(allocator: *const c_void,
-                    text: *const std::ffi::c_char, encoding: u32) -> *const c_void;
+                fn CFStringCreateWithCString(
+                    allocator: *const c_void,
+                    text: *const std::ffi::c_char,
+                    encoding: u32,
+                ) -> *const c_void;
                 fn CFRelease(value: *const c_void);
             }
             unsafe {
                 if awake && self.display_assertion.is_none() {
-                    let kind = CFStringCreateWithCString(ptr::null(), c"PreventUserIdleDisplaySleep".as_ptr().cast(), 0x08000100);
-                    let name = CFStringCreateWithCString(ptr::null(), c"aster media playback".as_ptr().cast(), 0x08000100);
+                    let kind = CFStringCreateWithCString(
+                        ptr::null(),
+                        c"PreventUserIdleDisplaySleep".as_ptr().cast(),
+                        0x08000100,
+                    );
+                    let name = CFStringCreateWithCString(
+                        ptr::null(),
+                        c"aster media playback".as_ptr().cast(),
+                        0x08000100,
+                    );
                     let mut id = 0;
-                    if !kind.is_null() && !name.is_null() && IOPMAssertionCreateWithName(kind, 255, name, &mut id) == 0 {
+                    if !kind.is_null()
+                        && !name.is_null()
+                        && IOPMAssertionCreateWithName(kind, 255, name, &mut id) == 0
+                    {
                         self.display_assertion = Some(id);
                     }
-                    if !kind.is_null() { CFRelease(kind); }
-                    if !name.is_null() { CFRelease(name); }
+                    if !kind.is_null() {
+                        CFRelease(kind);
+                    }
+                    if !name.is_null() {
+                        CFRelease(name);
+                    }
                 } else if !awake {
                     if let Some(id) = self.display_assertion.take() {
                         IOPMAssertionRelease(id);
@@ -268,35 +293,63 @@ impl Core {
         let name = CString::new(name).ok()?;
         let mut value: *mut c_char = ptr::null_mut();
         unsafe {
-            if (self.api.property)(self.handle, name.as_ptr(), 1, &mut value as *mut _ as *mut c_void) < 0 || value.is_null() { return None; }
-            let result = std::ffi::CStr::from_ptr(value).to_string_lossy().into_owned();
+            if (self.api.property)(
+                self.handle,
+                name.as_ptr(),
+                1,
+                &mut value as *mut _ as *mut c_void,
+            ) < 0
+                || value.is_null()
+            {
+                return None;
+            }
+            let result = std::ffi::CStr::from_ptr(value)
+                .to_string_lossy()
+                .into_owned();
             (self.api.free_string)(value as *mut c_void);
             Some(result)
         }
     }
     pub fn track_language(&self, subtitles: bool, id: &str) -> Option<String> {
-        if id == "no" { return Some("no".into()); }
+        if id == "no" {
+            return Some("no".into());
+        }
         let kind = if subtitles { "sub" } else { "audio" };
         for i in 0..self.number("track-list/count").unwrap_or(0.) as usize {
             let base = format!("track-list/{i}");
             if self.string(&format!("{base}/type")).as_deref() == Some(kind)
-                && self.string(&format!("{base}/id")).as_deref() == Some(id) {
-                return self.string(&format!("{base}/lang")).filter(|s| !s.is_empty() && s != "und");
+                && self.string(&format!("{base}/id")).as_deref() == Some(id)
+            {
+                return self
+                    .string(&format!("{base}/lang"))
+                    .filter(|s| !s.is_empty() && s != "und");
             }
         }
         None
     }
     pub fn tracks(&self, subtitles: bool) -> Vec<(String, String, bool)> {
         let kind = if subtitles { "sub" } else { "audio" };
-        let current = self.string(if subtitles { "sid" } else { "aid" }).unwrap_or_default();
+        let current = self
+            .string(if subtitles { "sid" } else { "aid" })
+            .unwrap_or_default();
         let mut rows = vec![("no".into(), "off".into(), current == "no")];
         for i in 0..self.number("track-list/count").unwrap_or(0.) as usize {
             let base = format!("track-list/{i}");
-            if self.string(&format!("{base}/type")).as_deref() != Some(kind) { continue; }
-            let Some(id) = self.string(&format!("{base}/id")) else { continue; };
-            let lang = self.string(&format!("{base}/lang")).unwrap_or_else(|| "und".into());
+            if self.string(&format!("{base}/type")).as_deref() != Some(kind) {
+                continue;
+            }
+            let Some(id) = self.string(&format!("{base}/id")) else {
+                continue;
+            };
+            let lang = self
+                .string(&format!("{base}/lang"))
+                .unwrap_or_else(|| "und".into());
             let title = self.string(&format!("{base}/title")).unwrap_or_default();
-            let label = if title.is_empty() { format!("{lang} · {id}") } else { format!("{lang} · {title}") };
+            let label = if title.is_empty() {
+                format!("{lang} · {id}")
+            } else {
+                format!("{lang} · {title}")
+            };
             let selected = current == id;
             rows.push((id, label, selected));
         }
@@ -382,16 +435,22 @@ impl Core {
     pub fn tick(&mut self, ctx: &egui::Context, width: usize, height: usize) {
         self.poll_events();
         if self.last_poll.elapsed().as_millis() >= 100 {
-        self.last_poll = std::time::Instant::now();
-        self.position = self.number("time-pos").unwrap_or(self.position);
-        self.duration = self.number("duration").unwrap_or(self.duration);
-        self.paused = self.flag("pause").unwrap_or(self.paused);
-        self.volume = self.number("volume").unwrap_or(self.volume);
+            self.last_poll = std::time::Instant::now();
+            self.position = self.number("time-pos").unwrap_or(self.position);
+            self.duration = self.number("duration").unwrap_or(self.duration);
+            self.paused = self.flag("pause").unwrap_or(self.paused);
+            self.volume = self.number("volume").unwrap_or(self.volume);
         }
         self.keep_display_awake(self.loaded && !self.paused && !self.ended && self.error.is_none());
         // Preserve the viewport aspect ratio when limiting software rendering resolution.
-        let max_height = std::env::var("ASTER_VIDEO_MAX_HEIGHT").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 360. && *v <= 2160.).unwrap_or(720.);
-        let scale = (max_height * 16. / 9. / width.max(1) as f64).min(max_height / height.max(1) as f64).min(1.);
+        let max_height = std::env::var("ASTER_VIDEO_MAX_HEIGHT")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 360. && *v <= 2160.)
+            .unwrap_or(720.);
+        let scale = (max_height * 16. / 9. / width.max(1) as f64)
+            .min(max_height / height.max(1) as f64)
+            .min(1.);
         let width = ((width as f64 * scale).round().max(64.) as usize + 3) & !3;
         let height = (height as f64 * scale).round().max(64.) as usize;
         let flags = unsafe { (self.api.update)(self.render) };
@@ -408,7 +467,10 @@ impl Core {
         let mut stride_param = stride;
         let mut block = 0i32;
         let mut params = [
-            Param { kind: 12, data: &mut block as *mut _ as *mut c_void },
+            Param {
+                kind: 12,
+                data: &mut block as *mut _ as *mut c_void,
+            },
             Param {
                 kind: 17,
                 data: sz.as_mut_ptr() as *mut c_void,
@@ -442,7 +504,10 @@ impl Core {
                 pixels.push(egui::Color32::from_rgb(pixel[0], pixel[1], pixel[2]));
             }
         }
-        let image = egui::ColorImage { size: [width, height], pixels };
+        let image = egui::ColorImage {
+            size: [width, height],
+            pixels,
+        };
         if let Some(texture) = &mut self.texture {
             texture.set(image, egui::TextureOptions::LINEAR);
         } else {
@@ -461,20 +526,27 @@ impl Drop for Core {
 }
 
 // The native handles are created, used and destroyed exclusively on this worker.
-use std::sync::{Arc, Mutex, mpsc};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 type Tracks = Vec<(String, String, bool)>;
 #[derive(Clone, Default)]
 struct Snapshot {
     generation: u64,
     texture: Option<egui::TextureHandle>,
-    position: f64, duration: f64, paused: bool, volume: f64,
-    loaded: bool, ended: bool, error: Option<String>,
+    position: f64,
+    duration: f64,
+    paused: bool,
+    volume: f64,
+    loaded: bool,
+    ended: bool,
+    error: Option<String>,
     tracks: [Tracks; 2],
     languages: [std::collections::HashMap<String, String>; 2],
 }
 enum Work {
-    Load(u64, String, f64, bool), Stop(u64), Command(Vec<String>),
+    Load(u64, String, f64, bool),
+    Stop(u64),
+    Command(Vec<String>),
 }
 pub struct Player {
     tx: mpsc::Sender<Work>,
@@ -482,8 +554,13 @@ pub struct Player {
     dimensions: Arc<AtomicU64>,
     generation: u64,
     pub texture: Option<egui::TextureHandle>,
-    pub position: f64, pub duration: f64, pub paused: bool, pub volume: f64,
-    pub loaded: bool, pub ended: bool, pub error: Option<String>,
+    pub position: f64,
+    pub duration: f64,
+    pub paused: bool,
+    pub volume: f64,
+    pub loaded: bool,
+    pub ended: bool,
+    pub error: Option<String>,
     tracks: [Tracks; 2],
     languages: [std::collections::HashMap<String, String>; 2],
 }
@@ -493,100 +570,207 @@ impl Player {
         let shared = Arc::new(Mutex::new(Snapshot::default()));
         let dimensions = Arc::new(AtomicU64::new((1280u64 << 32) | 720));
         let (out, dims, ctx) = (shared.clone(), dimensions.clone(), ctx.clone());
-        std::thread::Builder::new().name("aster-mpv".into()).spawn(move || {
-            let mut core = Core::new();
-            let mut generation = 0;
-            let mut active = false;
-            let mut tracks: [Tracks; 2] = Default::default();
-            let mut languages: [std::collections::HashMap<String, String>; 2] = Default::default();
-            let mut track_poll = std::time::Instant::now();
-            loop {
-                let first = if active { rx.recv_timeout(std::time::Duration::from_millis(16)) } else { rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected) };
-                let mut work = match first {
-                    Ok(w) => Some(w),
-                    Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                let mut failure = None;
-                while let Some(w) = work {
-                    match w {
-                        Work::Load(g, url, start, trailer) => {
-                            generation = g; active = true;
-                            tracks = Default::default(); languages = Default::default();
-                            failure = match &mut core { Ok(p) => p.load(&url, start, trailer).err(), Err(e) => Some(e.clone()) };
-                        }
-                        Work::Stop(g) => {
-                            generation = g; active = false; failure = None;
-                            if let Ok(p) = &mut core { p.stop(); }
-                        }
-                        Work::Command(args) => {
-                            if let Ok(p) = &core { let refs: Vec<_> = args.iter().map(String::as_str).collect(); let _ = p.cmd(&refs); }
-                        }
-                    }
-                    work = rx.try_recv().ok();
-                }
-                let mut state = Snapshot { generation, volume: 80., ..Default::default() };
-                if let Ok(p) = &mut core {
-                    if active && failure.is_none() {
-                        let size = dims.load(Ordering::Relaxed);
-                        p.tick(&ctx, (size >> 32) as usize, (size & 0xffffffff) as usize);
-                        if p.loaded && (tracks[0].is_empty() || track_poll.elapsed().as_millis() >= 500) {
-                            track_poll = std::time::Instant::now();
-                            for sub in [false, true] {
-                                let i = sub as usize;
-                                tracks[i] = p.tracks(sub);
-                                languages[i] = tracks[i].iter().filter_map(|(id, _, _)| p.track_language(sub, id).map(|lang| (id.clone(), lang))).collect();
+        std::thread::Builder::new()
+            .name("aster-mpv".into())
+            .spawn(move || {
+                let mut core = Core::new();
+                let mut generation = 0;
+                let mut active = false;
+                let mut tracks: [Tracks; 2] = Default::default();
+                let mut languages: [std::collections::HashMap<String, String>; 2] =
+                    Default::default();
+                let mut track_poll = std::time::Instant::now();
+                loop {
+                    let first = if active {
+                        rx.recv_timeout(std::time::Duration::from_millis(16))
+                    } else {
+                        rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                    };
+                    let mut work = match first {
+                        Ok(w) => Some(w),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    let mut failure = None;
+                    while let Some(w) = work {
+                        match w {
+                            Work::Load(g, url, start, trailer) => {
+                                generation = g;
+                                active = true;
+                                tracks = Default::default();
+                                languages = Default::default();
+                                failure = match &mut core {
+                                    Ok(p) => p.load(&url, start, trailer).err(),
+                                    Err(e) => Some(e.clone()),
+                                };
+                            }
+                            Work::Stop(g) => {
+                                generation = g;
+                                active = false;
+                                failure = None;
+                                if let Ok(p) = &mut core {
+                                    p.stop();
+                                }
+                            }
+                            Work::Command(args) => {
+                                if let Ok(p) = &core {
+                                    let refs: Vec<_> = args.iter().map(String::as_str).collect();
+                                    let _ = p.cmd(&refs);
+                                }
                             }
                         }
+                        work = rx.try_recv().ok();
                     }
-                    state.texture = p.texture.clone(); state.position = p.position;
-                    state.duration = p.duration; state.paused = p.paused; state.volume = p.volume;
-                    state.loaded = active && p.loaded; state.ended = active && p.ended;
-                    state.error = if active { p.error.clone() } else { None };
-                    state.tracks = tracks.clone(); state.languages = languages.clone();
+                    let mut state = Snapshot {
+                        generation,
+                        volume: 80.,
+                        ..Default::default()
+                    };
+                    if let Ok(p) = &mut core {
+                        if active && failure.is_none() {
+                            let size = dims.load(Ordering::Relaxed);
+                            p.tick(&ctx, (size >> 32) as usize, (size & 0xffffffff) as usize);
+                            if p.loaded
+                                && (tracks[0].is_empty() || track_poll.elapsed().as_millis() >= 500)
+                            {
+                                track_poll = std::time::Instant::now();
+                                for sub in [false, true] {
+                                    let i = sub as usize;
+                                    tracks[i] = p.tracks(sub);
+                                    languages[i] = tracks[i]
+                                        .iter()
+                                        .filter_map(|(id, _, _)| {
+                                            p.track_language(sub, id).map(|lang| (id.clone(), lang))
+                                        })
+                                        .collect();
+                                }
+                            }
+                        }
+                        state.texture = p.texture.clone();
+                        state.position = p.position;
+                        state.duration = p.duration;
+                        state.paused = p.paused;
+                        state.volume = p.volume;
+                        state.loaded = active && p.loaded;
+                        state.ended = active && p.ended;
+                        state.error = if active { p.error.clone() } else { None };
+                        state.tracks = tracks.clone();
+                        state.languages = languages.clone();
+                    }
+                    if let Some(e) = failure {
+                        state.error = Some(e);
+                        state.ended = true;
+                        active = false;
+                    }
+                    if state.ended {
+                        active = false;
+                    }
+                    if let Ok(mut slot) = out.lock() {
+                        *slot = state;
+                    }
+                    ctx.request_repaint();
                 }
-                if let Some(e) = failure { state.error = Some(e); state.ended = true; active = false; }
-                if state.ended { active = false; }
-                if let Ok(mut slot) = out.lock() { *slot = state; }
-                ctx.request_repaint();
-            }
-        }).map_err(|e| e.to_string())?;
-        Ok(Self { tx, shared, dimensions, generation: 0, texture: None, position: 0., duration: 0., paused: false, volume: 80., loaded: false, ended: false, error: None, tracks: Default::default(), languages: Default::default() })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            tx,
+            shared,
+            dimensions,
+            generation: 0,
+            texture: None,
+            position: 0.,
+            duration: 0.,
+            paused: false,
+            volume: 80.,
+            loaded: false,
+            ended: false,
+            error: None,
+            tracks: Default::default(),
+            languages: Default::default(),
+        })
     }
     pub fn tick(&mut self, _: &egui::Context, width: usize, height: usize) {
-        self.dimensions.store(((width as u64) << 32) | height as u64, Ordering::Relaxed);
+        self.dimensions
+            .store(((width as u64) << 32) | height as u64, Ordering::Relaxed);
         if let Ok(s) = self.shared.try_lock() {
-            if s.generation != self.generation { return; }
-            self.texture = s.texture.clone(); self.position = s.position; self.duration = s.duration;
-            self.paused = s.paused; self.volume = s.volume; self.loaded = s.loaded;
-            self.ended = s.ended; self.error = s.error.clone();
-            self.tracks.clone_from(&s.tracks); self.languages.clone_from(&s.languages);
+            if s.generation != self.generation {
+                return;
+            }
+            self.texture = s.texture.clone();
+            self.position = s.position;
+            self.duration = s.duration;
+            self.paused = s.paused;
+            self.volume = s.volume;
+            self.loaded = s.loaded;
+            self.ended = s.ended;
+            self.error = s.error.clone();
+            self.tracks.clone_from(&s.tracks);
+            self.languages.clone_from(&s.languages);
         }
     }
     pub fn cmd(&self, args: &[&str]) -> Result<(), String> {
-        self.tx.send(Work::Command(args.iter().map(|s| s.to_string()).collect())).map_err(|e| e.to_string())
+        self.tx
+            .send(Work::Command(args.iter().map(|s| s.to_string()).collect()))
+            .map_err(|e| e.to_string())
     }
     pub fn load(&mut self, url: &str, start: f64, trailer: bool) -> Result<(), String> {
         self.generation = self.generation.wrapping_add(1);
-        self.texture = None; self.loaded = false; self.ended = false; self.error = None;
-        self.position = 0.; self.duration = 0.; self.paused = false;
-        self.tracks = Default::default(); self.languages = Default::default();
-        self.tx.send(Work::Load(self.generation, url.into(), start, trailer)).map_err(|e| e.to_string())
+        self.texture = None;
+        self.loaded = false;
+        self.ended = false;
+        self.error = None;
+        self.position = 0.;
+        self.duration = 0.;
+        self.paused = false;
+        self.tracks = Default::default();
+        self.languages = Default::default();
+        self.tx
+            .send(Work::Load(self.generation, url.into(), start, trailer))
+            .map_err(|e| e.to_string())
     }
     pub fn stop(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.texture = None; self.loaded = false; self.ended = false;
+        self.texture = None;
+        self.loaded = false;
+        self.ended = false;
         let _ = self.tx.send(Work::Stop(self.generation));
     }
-    pub fn seek(&mut self, sec: f64) { let _ = self.cmd(&["seek", &sec.max(0.).to_string(), "absolute+exact"]); }
-    pub fn relative(&mut self, sec: f64) { let _ = self.cmd(&["seek", &sec.to_string(), "relative"]); }
-    pub fn toggle(&mut self) { let _ = self.cmd(&["cycle", "pause"]); }
-    pub fn set_volume(&mut self, v: f64) { let v = v.clamp(0., 100.); if self.cmd(&["set", "volume", &v.to_string()]).is_ok() { self.volume = v; } }
-    pub fn tracks(&self, sub: bool) -> Tracks { self.tracks[sub as usize].clone() }
-    pub fn track_language(&self, sub: bool, id: &str) -> Option<String> { if id == "no" { Some("no".into()) } else { self.languages[sub as usize].get(id).cloned() } }
+    pub fn seek(&mut self, sec: f64) {
+        let _ = self.cmd(&["seek", &sec.max(0.).to_string(), "absolute+exact"]);
+    }
+    pub fn relative(&mut self, sec: f64) {
+        let _ = self.cmd(&["seek", &sec.to_string(), "relative"]);
+    }
+    pub fn toggle(&mut self) {
+        let _ = self.cmd(&["cycle", "pause"]);
+    }
+    pub fn set_volume(&mut self, v: f64) {
+        let v = v.clamp(0., 100.);
+        if self.cmd(&["set", "volume", &v.to_string()]).is_ok() {
+            self.volume = v;
+        }
+    }
+    pub fn tracks(&self, sub: bool) -> Tracks {
+        self.tracks[sub as usize].clone()
+    }
+    pub fn track_language(&self, sub: bool, id: &str) -> Option<String> {
+        if id == "no" {
+            Some("no".into())
+        } else {
+            self.languages[sub as usize].get(id).cloned()
+        }
+    }
     pub fn restore_language(&self, sub: bool, language: &str) -> bool {
         let property = if sub { "sid" } else { "aid" };
-        if language == "no" { return self.cmd(&["set", property, "no"]).is_ok(); }
-        self.tracks[sub as usize].iter().find(|(id, _, _)| self.track_language(sub, id).is_some_and(|s| s.eq_ignore_ascii_case(language))).is_some_and(|(id, _, _)| self.cmd(&["set", property, id]).is_ok())
+        if language == "no" {
+            return self.cmd(&["set", property, "no"]).is_ok();
+        }
+        self.tracks[sub as usize]
+            .iter()
+            .find(|(id, _, _)| {
+                self.track_language(sub, id)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(language))
+            })
+            .is_some_and(|(id, _, _)| self.cmd(&["set", property, id]).is_ok())
     }
 }

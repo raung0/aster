@@ -89,11 +89,16 @@ impl SavedSession {
         let root = if cfg!(target_os = "windows") {
             std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
         } else if cfg!(target_os = "macos") {
-            std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join("Library/Application Support"))
+            std::env::var_os("HOME")
+                .map(|p| std::path::PathBuf::from(p).join("Library/Application Support"))
         } else {
-            std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join(".config")))
-        }.ok_or("No user configuration directory")?;
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join(".config"))
+                })
+        }
+        .ok_or("No user configuration directory")?;
         Ok(root.join("aster-jellyfin").join("session.json"))
     }
     pub fn load() -> Option<Self> {
@@ -105,7 +110,8 @@ impl SavedSession {
         std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
-        #[cfg(unix)] {
+        #[cfg(unix)]
+        {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
@@ -117,7 +123,9 @@ impl SavedSession {
             drop(file);
             std::fs::rename(&temp, &path).map_err(|e| e.to_string())
         })();
-        if result.is_err() { let _ = std::fs::remove_file(temp); }
+        if result.is_err() {
+            let _ = std::fs::remove_file(temp);
+        }
         result
     }
     pub fn forget() -> Result<()> {
@@ -204,7 +212,13 @@ impl Jellyfin {
         Ok(s)
     }
     pub fn saved(&self, username: &str) -> SavedSession {
-        SavedSession { server: self.base.to_string(), username: username.into(), user: self.user.clone(), token: self.token.clone(), device: self.device.clone() }
+        SavedSession {
+            server: self.base.to_string(),
+            username: username.into(),
+            user: self.user.clone(),
+            token: self.token.clone(),
+            device: self.device.clone(),
+        }
     }
     pub fn connect(server: &str, username: &str, password: &str) -> Result<Self> {
         let mut s = Self::client(server)?;
@@ -220,7 +234,9 @@ impl Jellyfin {
             let hint = match status.as_u16() {
                 400 => " Check the Jellyfin base URL and reverse proxy authentication headers.",
                 401 | 403 => " Check credentials and server access policy.",
-                301 | 302 | 303 | 307 | 308 => " Use the final Jellyfin server URL (login redirects are disabled).",
+                301 | 302 | 303 | 307 | 308 => {
+                    " Use the final Jellyfin server URL (login redirects are disabled)."
+                }
                 _ => "",
             };
             return Err(format!("Login refused: {status}.{hint}"));
@@ -319,7 +335,16 @@ impl Jellyfin {
         Ok(result)
     }
     pub fn seasons(&self, series: &str) -> Result<Vec<Item>> {
-        Ok(self.get::<Items>(&format!("Shows/{series}/Seasons"), &[("UserId", &self.user), ("Fields", FIELDS), ("EnableUserData", "true")])?.items)
+        Ok(self
+            .get::<Items>(
+                &format!("Shows/{series}/Seasons"),
+                &[
+                    ("UserId", &self.user),
+                    ("Fields", FIELDS),
+                    ("EnableUserData", "true"),
+                ],
+            )?
+            .items)
     }
     pub fn episodes(&self, series: &str) -> Result<Vec<Item>> {
         Ok(self
@@ -342,22 +367,75 @@ impl Jellyfin {
     pub fn trickplay_preview(&self, id: &str, second: i64) -> Result<image::RgbaImage> {
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
-        struct Tile { width: u32, height: u32, tile_width: u32, tile_height: u32, interval: u64, thumbnail_count: u64 }
-        let metadata: serde_json::Value = self.get(&format!("Items/{id}"), &[("userId", &self.user), ("fields", "Trickplay")])?;
-        let sources = metadata.get("Trickplay").and_then(|v| v.as_object()).ok_or("No trickplay")?;
-        let widths = sources.get(id).or_else(|| sources.values().next()).and_then(|v| v.as_object()).ok_or("No trickplay source")?;
-        let (width, tile) = widths.iter().filter_map(|(w, v)| Some((w.parse::<u32>().ok()?, serde_json::from_value::<Tile>(v.clone()).ok()?))).min_by_key(|(w, _)| w.abs_diff(320)).ok_or("No trickplay tiles")?;
-        if tile.interval == 0 || tile.thumbnail_count == 0 || tile.tile_width == 0 || tile.tile_height == 0 || tile.width == 0 || tile.height == 0 { return Err("Invalid trickplay metadata".into()); }
-        let frame = ((second.max(0) as u64).saturating_mul(1000) / tile.interval).min(tile.thumbnail_count - 1);
+        struct Tile {
+            width: u32,
+            height: u32,
+            tile_width: u32,
+            tile_height: u32,
+            interval: u64,
+            thumbnail_count: u64,
+        }
+        let metadata: serde_json::Value = self.get(
+            &format!("Items/{id}"),
+            &[("userId", &self.user), ("fields", "Trickplay")],
+        )?;
+        let sources = metadata
+            .get("Trickplay")
+            .and_then(|v| v.as_object())
+            .ok_or("No trickplay")?;
+        let widths = sources
+            .get(id)
+            .or_else(|| sources.values().next())
+            .and_then(|v| v.as_object())
+            .ok_or("No trickplay source")?;
+        let (width, tile) = widths
+            .iter()
+            .filter_map(|(w, v)| {
+                Some((
+                    w.parse::<u32>().ok()?,
+                    serde_json::from_value::<Tile>(v.clone()).ok()?,
+                ))
+            })
+            .min_by_key(|(w, _)| w.abs_diff(320))
+            .ok_or("No trickplay tiles")?;
+        if tile.interval == 0
+            || tile.thumbnail_count == 0
+            || tile.tile_width == 0
+            || tile.tile_height == 0
+            || tile.width == 0
+            || tile.height == 0
+        {
+            return Err("Invalid trickplay metadata".into());
+        }
+        let frame = ((second.max(0) as u64).saturating_mul(1000) / tile.interval)
+            .min(tile.thumbnail_count - 1);
         let per_sheet = u64::from(tile.tile_width) * u64::from(tile.tile_height);
         let sheet = frame / per_sheet;
         let offset = frame % per_sheet;
-        let bytes = self.http.get(self.url(&format!("Videos/{id}/Trickplay/{width}/{sheet}.jpg"))?).header(AUTHORIZATION, self.authorization()).send().map_err(|e| e.without_url().to_string())?.error_for_status().map_err(|e| e.without_url().to_string())?.bytes().map_err(|e| e.to_string())?;
-        let image = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.to_rgba8();
+        let bytes = self
+            .http
+            .get(self.url(&format!("Videos/{id}/Trickplay/{width}/{sheet}.jpg"))?)
+            .header(AUTHORIZATION, self.authorization())
+            .send()
+            .map_err(|e| e.without_url().to_string())?
+            .error_for_status()
+            .map_err(|e| e.without_url().to_string())?
+            .bytes()
+            .map_err(|e| e.to_string())?;
+        let image = image::load_from_memory(&bytes)
+            .map_err(|e| e.to_string())?
+            .to_rgba8();
         let x = (offset % u64::from(tile.tile_width)) * u64::from(tile.width);
         let y = (offset / u64::from(tile.tile_width)) * u64::from(tile.height);
-        if x + u64::from(tile.width) > u64::from(image.width()) || y + u64::from(tile.height) > u64::from(image.height()) { return Err("Invalid trickplay sheet".into()); }
-        Ok(image::imageops::crop_imm(&image, x as u32, y as u32, tile.width, tile.height).to_image())
+        if x + u64::from(tile.width) > u64::from(image.width())
+            || y + u64::from(tile.height) > u64::from(image.height())
+        {
+            return Err("Invalid trickplay sheet".into());
+        }
+        Ok(
+            image::imageops::crop_imm(&image, x as u32, y as u32, tile.width, tile.height)
+                .to_image(),
+        )
     }
     pub fn image(&self, id: &str, kind: &str, width: u32, tag: &str) -> Result<image::RgbaImage> {
         use std::hash::{Hash, Hasher};
@@ -366,18 +444,31 @@ impl Jellyfin {
         } else if cfg!(target_os = "windows") {
             std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
         } else {
-            std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join(".cache")))
+            std::env::var_os("XDG_CACHE_HOME")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join(".cache"))
+                })
         };
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (self.base.as_str(), &self.user, id, kind, width, tag).hash(&mut hash);
-        let path = root.map(|root| root.join("aster-jellyfin").join("artwork").join(format!("{:016x}.img", hash.finish())));
+        let path = root.map(|root| {
+            root.join("aster-jellyfin")
+                .join("artwork")
+                .join(format!("{:016x}.img", hash.finish()))
+        });
         if let Some(path) = &path {
-            let fresh = !tag.is_empty() || std::fs::metadata(path).and_then(|m| m.modified()).ok()
-                .and_then(|time| time.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(86400));
+            let fresh = !tag.is_empty()
+                || std::fs::metadata(path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|time| time.elapsed().ok())
+                    .is_some_and(|age| age < Duration::from_secs(86400));
             if fresh {
                 if let Ok(bytes) = std::fs::read(path) {
-                    if let Ok(img) = image::load_from_memory(&bytes) { return Ok(img.to_rgba8()); }
+                    if let Ok(img) = image::load_from_memory(&bytes) {
+                        return Ok(img.to_rgba8());
+                    }
                 }
             }
         }
@@ -392,7 +483,9 @@ impl Jellyfin {
             .error_for_status()
             .map_err(|e| e.without_url().to_string())?;
         let bytes = response.bytes().map_err(|e| e.to_string())?;
-        let decoded = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.to_rgba8();
+        let decoded = image::load_from_memory(&bytes)
+            .map_err(|e| e.to_string())?
+            .to_rgba8();
         if let Some(path) = path {
             if let Some(parent) = path.parent() {
                 if std::fs::create_dir_all(parent).is_ok() {
