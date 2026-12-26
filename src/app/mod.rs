@@ -11,8 +11,8 @@ mod tests;
 use browse::has_constellation;
 use frame::scene_scale;
 use paint::{
-    black, centered, focus_glow, gradient, hit, input_text, keyboard_key, label, row,
-    tex_cover, tex_fit, white, GestureFocus,
+    black, centered, focus_glow, gradient, hit, input_text, keyboard_key, label, row, tex_cover,
+    tex_fit, white, GestureFocus,
 };
 use playback::preload_player_icons;
 
@@ -22,7 +22,7 @@ use jellyfin::{Item, Jellyfin};
 use motion::Spring;
 use std::{
     collections::{HashMap, HashSet},
-    sync::mpsc,
+    sync::{mpsc, Arc},
 };
 use web_time::Instant;
 
@@ -163,7 +163,7 @@ pub(crate) struct App {
     query: String,
     session: Option<Jellyfin>,
     libraries: Vec<Item>,
-    warm_libraries: HashMap<String, Vec<Item>>,
+    warm_libraries: HashMap<String, Arc<[Item]>>,
     warm_requested: HashSet<String>,
     forward_preview: Spring,
     forward_drag: bool,
@@ -288,8 +288,7 @@ pub(crate) struct App {
     report_tx: mpsc::Sender<PlaybackReport>,
     #[cfg(target_arch = "wasm32")]
     reports: std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<PlaybackReport>>>,
-    textures: HashMap<String, TextureHandle>,
-    texture_used: HashMap<String, f32>,
+    textures: HashMap<String, (TextureHandle, f32)>,
     pending: HashSet<String>,
     failed: HashSet<String>,
     player: Option<player::Player>,
@@ -504,7 +503,6 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             reports: Default::default(),
             textures: HashMap::new(),
-            texture_used: HashMap::new(),
             pending: HashSet::new(),
             failed: HashSet::new(),
             player: None,
@@ -655,12 +653,8 @@ impl App {
             self.favorite_only = false;
             self.x.set(0.);
             self.y.set(0.);
-            if let Some(items) = parent
-                .as_ref()
-                .and_then(|key| self.warm_libraries.get(key))
-                .cloned()
-            {
-                self.items = items;
+            if let Some(items) = parent.as_ref().and_then(|key| self.warm_libraries.get(key)) {
+                self.items = items.to_vec();
                 self.rebuild();
                 self.restore_grid();
             }
@@ -870,23 +864,19 @@ impl App {
         if self.pending.len() >= 12 {
             return;
         }
-        if let Some(items) = self.warm_libraries.get(&lib.id) {
+        if let Some(items) = self.warm_libraries.get(&lib.id).cloned() {
+            let count = items.len().min(64);
             let center = self
                 .grid_positions
                 .get(&lib.id)
                 .and_then(|(id, _, _)| items.iter().position(|item| &item.id == id))
                 .unwrap_or(0);
-            let batch: Vec<_> = (0..items.len().min(64))
-                .map(|i| {
-                    items[(center + items.len() + i - items.len().min(64) / 2) % items.len()]
-                        .clone()
-                })
-                .collect();
-            for item in batch {
+            for offset in 0..count {
                 if self.pending.len() >= 12 {
                     break;
                 }
-                self.image(&item, "Primary");
+                let index = (center + items.len() + offset - count / 2) % items.len();
+                self.image(&items[index], "Primary");
             }
         }
     }
@@ -915,9 +905,9 @@ impl App {
         .cloned()
         .unwrap_or_default();
         let key = format!("{}:{}:{kind}:{width}:{tag}", self.image_generation, item.id);
-        if let Some(t) = self.textures.get(&key) {
-            self.texture_used.insert(key.clone(), self.clock);
-            return Some(t.clone());
+        if let Some((texture, last_used)) = self.textures.get_mut(&key) {
+            *last_used = self.clock;
+            return Some(texture.clone());
         }
         if self.pending.contains(&key) || self.failed.contains(&key) || self.pending.len() >= 48 {
             return None;
@@ -1018,7 +1008,7 @@ impl App {
                 Reply::WarmLibrary(generation, key, result) => {
                     if generation == self.image_generation {
                         if let Ok(items) = result {
-                            self.warm_libraries.insert(key, items);
+                            self.warm_libraries.insert(key, items.into());
                         }
                     }
                 }
@@ -1065,20 +1055,16 @@ impl App {
                             let color = img;
                             if self.textures.len() >= 640 {
                                 if let Some(k) = self
-                                    .texture_used
+                                    .textures
                                     .iter()
-                                    .min_by(|a, b| a.1.total_cmp(b.1))
+                                    .min_by(|(_, (_, a)), (_, (_, b))| a.total_cmp(b))
                                     .map(|(k, _)| k.clone())
                                 {
                                     self.textures.remove(&k);
-                                    self.texture_used.remove(&k);
                                 }
                             }
-                            self.texture_used.insert(key.clone(), self.clock);
-                            self.textures.insert(
-                                key.clone(),
-                                ctx.load_texture(key, color, TextureOptions::LINEAR),
-                            );
+                            let texture = ctx.load_texture(&key, color, TextureOptions::LINEAR);
+                            self.textures.insert(key, (texture, self.clock));
                         }
                         Err(_) => {
                             self.failed.insert(key);
@@ -1105,6 +1091,9 @@ impl App {
                 Reply::Notice(Err(e)) => self.notify(e),
                 Reply::Notice(Ok(())) => {}
             }
+        }
+        if uploaded || started.elapsed().as_millis() >= 3 {
+            ctx.request_repaint();
         }
     }
     fn current_episode(&self) -> Option<Item> {
@@ -1168,6 +1157,9 @@ impl App {
         }
     }
     fn action(&mut self, ctx: &Context, a: Action) {
+        if !matches!(a, Action::None) {
+            ctx.request_repaint();
+        }
         match a {
             Action::None => {}
             Action::Back => self.back(ctx),
@@ -1274,7 +1266,6 @@ impl App {
                 self.grid_key = None;
                 self.grid_positions.clear();
                 self.textures.clear();
-                self.texture_used.clear();
                 self.failed.clear();
                 self.page = Page::Login;
                 self.keyboard = true;

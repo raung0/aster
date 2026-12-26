@@ -173,11 +173,12 @@ fn paint_scene(
     let mut overlay = p.clone();
     overlay.set_opacity(opacity);
     for entry in scene {
-        let mut shape = entry.shape.clone();
-        shape.transform(transform);
-        overlay
-            .with_clip_rect((transform * entry.clip_rect).intersect(viewport))
-            .add(shape);
+        let clip = (transform * entry.clip_rect).intersect(viewport);
+        if clip.is_positive() {
+            let mut shape = entry.shape.clone();
+            shape.transform(transform);
+            overlay.with_clip_rect(clip).add(shape);
+        }
     }
 }
 impl eframe::App for App {
@@ -190,14 +191,17 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let now = Instant::now();
-        let dt = (now - self.last).as_secs_f32().min(0.1);
+        let elapsed = (now - self.last).as_secs_f32();
+        let dt = ctx.input(|input| input.stable_dt).min(0.1);
         self.last = now;
         #[cfg(not(target_arch = "wasm32"))]
         {
             let focused = ctx.input(|i| i.focused);
             ctx.set_cursor_icon(CursorIcon::None);
             if focused {
-                ctx.send_viewport_cmd(ViewportCommand::CursorVisible(false));
+                if !self.cursor_focused {
+                    ctx.send_viewport_cmd(ViewportCommand::CursorVisible(false));
+                }
                 if !self.cursor_focused || now >= self.cursor_retry_at {
                     ctx.send_viewport_cmd(ViewportCommand::CursorGrab(
                         egui::viewport::CursorGrab::Locked,
@@ -211,8 +215,11 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(ViewportCommand::CursorVisible(true));
             }
             self.cursor_focused = focused;
+            if focused {
+                ctx.request_repaint_after(self.cursor_retry_at.saturating_duration_since(now));
+            }
         }
-        self.clock += dt;
+        self.clock += elapsed;
         let old_scope = (self.page, self.keyboard);
         self.replies(ctx);
         self.controls_input(ctx, dt);
@@ -419,27 +426,19 @@ impl eframe::App for App {
                 }
                 ui.ctx().data_mut(|d| {
                     let key = GestureFocus::id();
-                    let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
-                    f.enabled = matches!(
-                        self.page,
-                        Page::Login
-                            | Page::Filter
-                            | Page::Overview
-                            | Page::Settings
-                            | Page::Developer
-                            | Page::KeyboardTest
-                    );
+                    let f = d.get_temp_mut_or_default::<GestureFocus>(key);
+                    f.enabled = !self.keyboard
+                        && matches!(
+                            self.page,
+                            Page::Login
+                                | Page::Filter
+                                | Page::Overview
+                                | Page::Settings
+                                | Page::Developer
+                                | Page::KeyboardTest
+                        );
                     f.targets.clear();
-                    d.insert_temp(key, f);
                 });
-                if self.keyboard {
-                    ui.ctx().data_mut(|d| {
-                        let key = GestureFocus::id();
-                        let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
-                        f.enabled = false;
-                        d.insert_temp(key, f);
-                    });
-                }
                 let mut a = match self.page {
                     Page::Login => self.login_ui(ui, &p, r, s),
                     Page::Menu | Page::Settings => {
@@ -652,9 +651,8 @@ impl eframe::App for App {
                         if self.sheet_drag || self.sheet.value < 0.98 {
                             ui.ctx().data_mut(|d| {
                                 let key = GestureFocus::id();
-                                let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
+                                let f = d.get_temp_mut_or_default::<GestureFocus>(key);
                                 f.enabled = false;
-                                d.insert_temp(key, f);
                             });
                             self.filter_ui(ui, &p, r, s);
                             Action::None
@@ -717,14 +715,13 @@ impl eframe::App for App {
                 {
                     let focus = ui.ctx().data_mut(|d| {
                         let key = GestureFocus::id();
-                        let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
-                        let saved = f.clone();
+                        let f = d.get_temp_mut_or_default::<GestureFocus>(key);
+                        let saved = (!self.keyboard).then(|| f.clone());
                         f.enabled = self.keyboard;
-                        d.insert_temp(key, f);
                         saved
                     });
                     let k = self.keyboard(ui, &p, r, s);
-                    if !self.keyboard {
+                    if let Some(focus) = focus {
                         ui.ctx()
                             .data_mut(|d| d.insert_temp(GestureFocus::id(), focus));
                     }
@@ -745,12 +742,29 @@ impl eframe::App for App {
                     p.rect_filled(rr, 6., black(0.9));
                     centered(&p, rr, &self.status, 15. * s, white(0.95));
                 }
-                self.last_scene = ctx.graphics(|g| {
-                    g.get(layer)
-                        .map(|list| list.all_entries().skip(scene_start).cloned().collect())
-                        .unwrap_or_default()
+                self.last_scene.clear();
+                ctx.graphics(|g| {
+                    if let Some(list) = g.get(layer) {
+                        self.last_scene
+                            .extend(list.all_entries().skip(scene_start).cloned());
+                    }
                 });
-                self.last_scene_textures = self.textures.values().cloned().collect();
+                self.last_scene_textures.clear();
+                self.last_scene_textures.extend(
+                    self.textures
+                        .values()
+                        .filter(|(_, last_used)| *last_used == self.clock)
+                        .map(|(texture, _)| texture.clone()),
+                );
+                self.last_scene_textures
+                    .extend(self.preview.iter().cloned());
+                self.last_scene_textures
+                    .extend(self.preview_previous.iter().cloned());
+                self.last_scene_textures.extend(
+                    self.scrub_preview
+                        .iter()
+                        .map(|(_, texture)| texture.clone()),
+                );
                 paint::retain_glow_textures(ctx, &mut self.last_scene_textures);
                 if let Some(texture) = self
                     .player
@@ -872,7 +886,9 @@ impl eframe::App for App {
                                         r.center() + vec2(x as f32 * pitch.x, y as f32 * pitch.y),
                                         pitch - vec2(7., 7.) * s,
                                     );
-                                    self.poster(&painter, rect, &items[i], 1.);
+                                    if rect.intersects(viewport) {
+                                        self.poster(&painter, rect, &items[i], 1.);
+                                    }
                                 }
                             }
                         }
@@ -892,18 +908,65 @@ impl eframe::App for App {
                 }
                 ctx.data_mut(|d| {
                     let key = GestureFocus::id();
-                    let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
+                    let f = d.get_temp_mut_or_default::<GestureFocus>(key);
                     if !f.targets.iter().any(|(id, _)| Some(*id) == f.selected) {
                         f.selected = f.targets.first().map(|(id, _)| *id);
                     }
                     f.activate = false;
-                    d.insert_temp(key, f);
                 });
                 if drawn_scope != (self.page, self.keyboard) {
                     ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
                     self.focus_pan = Vec2::ZERO;
                 }
             });
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        let spring_running = [
+            self.x,
+            self.y,
+            self.zoom,
+            self.detail,
+            self.overview,
+            self.sheet,
+            self.trailer,
+            self.controls,
+            self.page_scale,
+            self.back_preview,
+            self.forward_preview,
+            self.keyboard_slide,
+            self.quit_slide,
+            self.quit_scroll,
+            self.menu_scroll,
+            self.settings_scroll,
+            self.settings_slide,
+            self.settings_y,
+            self.language_scroll,
+            self.language_parent_scroll,
+            self.language_slide,
+            self.language_child_slide,
+            self.language_y,
+            self.language_child_y,
+        ]
+        .into_iter()
+        .any(Spring::is_moving);
+        if spring_running
+            || self.gesture.needs_tick()
+            || drawn_scope != (self.page, self.keyboard)
+            || has_constellation(self.page)
+            || self.clock - self.filter_started < 0.35
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        let status_remaining = 7. - (self.clock - self.status_at);
+        if !self.status.is_empty() && status_remaining > 0. {
+            ctx.request_repaint_after_secs(status_remaining);
+        }
+        if self.page == Page::Playing && self.player.as_ref().is_some_and(|p| p.loaded) {
+            ctx.request_repaint_after_secs((10.001 - (self.clock - self.report_at)).max(0.));
+        }
+        if self.page == Page::Playing && self.scrub_active && !self.scrub_pending {
+            let remaining = 0.12 - (self.clock - self.scrub_changed);
+            if remaining > 0. {
+                ctx.request_repaint_after_secs(remaining);
+            }
+        }
     }
 }

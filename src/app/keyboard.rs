@@ -110,11 +110,9 @@ impl App {
                     _ => keyboard_alternates(key).into_iter().next(),
                 };
                 if let Some(hint) = hint {
-                    let focused = ui.ctx().data(|d| {
-                        d.get_temp::<GestureFocus>(GestureFocus::id())
-                            .is_some_and(|f| {
-                                f.enabled && f.selected == Some(ui.id().with(("keyboard", i, j)))
-                            })
+                    let focused = ui.ctx().data_mut(|d| {
+                        let f = d.get_temp_mut_or_default::<GestureFocus>(GestureFocus::id());
+                        f.enabled && f.selected == Some(ui.id().with(("keyboard", i, j)))
                     });
                     p.text(
                         rr.right_top() + vec2(-5. * s, 3. * s),

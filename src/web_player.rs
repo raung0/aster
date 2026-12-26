@@ -8,7 +8,8 @@ pub struct Player {
     canvas: HtmlCanvasElement,
     painter: CanvasRenderingContext2d,
     start: Option<f64>,
-    last_frame: Option<f64>,
+    last_frame_count: Option<u32>,
+    last_frame_position: Option<f64>,
     play_error: std::rc::Rc<std::cell::RefCell<Option<String>>>,
     pub texture: Option<egui::TextureHandle>,
     pub position: f64,
@@ -49,7 +50,8 @@ impl Player {
             canvas,
             painter,
             start: None,
-            last_frame: None,
+            last_frame_count: None,
+            last_frame_position: None,
             play_error: Default::default(),
             texture: None,
             position: 0.,
@@ -100,7 +102,8 @@ impl Player {
         let _ = self.video.remove_attribute("src");
         self.video.load();
         self.texture = None;
-        self.last_frame = None;
+        self.last_frame_count = None;
+        self.last_frame_position = None;
         self.start = None;
         self.position = 0.;
         self.duration = 0.;
@@ -138,7 +141,7 @@ impl Player {
                 self.error = None;
             }
         }
-        if !self.ended && (!self.loaded || !self.paused || self.video.seeking()) {
+        if !self.ended && (self.video.ready_state() < 2 || !self.paused || self.video.seeking()) {
             self.context
                 .request_repaint_after(std::time::Duration::from_millis(16));
         }
@@ -153,13 +156,23 @@ impl Player {
         let scale = (1280. / width as f64).min(720. / height as f64).min(1.);
         let w = (width as f64 * scale).round().max(1.) as u32;
         let h = (height as f64 * scale).round().max(1.) as u32;
+        let quality = self.video.get_video_playback_quality();
+        let presented = quality
+            .total_video_frames()
+            .saturating_sub(quality.dropped_video_frames());
+        let unchanged = if presented > 0 {
+            self.last_frame_count == Some(presented)
+        } else {
+            self.last_frame_position == Some(self.position)
+        };
         if self.canvas.width() != w || self.canvas.height() != h {
             self.canvas.set_width(w);
             self.canvas.set_height(h);
-        } else if self.last_frame == Some(self.position) {
+        } else if unchanged {
             return;
         }
-        self.last_frame = Some(self.position);
+        self.last_frame_count = Some(presented);
+        self.last_frame_position = Some(self.position);
         let fit = (f64::from(w) / f64::from(source_w)).min(f64::from(h) / f64::from(source_h));
         let video_w = f64::from(source_w) * fit;
         let video_h = f64::from(source_h) * fit;
@@ -194,6 +207,8 @@ impl Player {
 
     pub fn seek(&mut self, seconds: f64) {
         if seconds.is_finite() {
+            self.last_frame_count = None;
+            self.last_frame_position = None;
             self.video
                 .set_current_time(seconds.clamp(0., self.duration));
             self.context.request_repaint();

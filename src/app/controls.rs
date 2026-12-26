@@ -428,7 +428,7 @@ impl App {
         let mut edge_scroll = 0;
         let key = GestureFocus::id();
         ctx.data_mut(|d| {
-            let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
+            let f = d.get_temp_mut_or_default::<GestureFocus>(key);
             f.enabled = generic;
             f.activate = generic && enter;
             #[cfg(target_arch = "wasm32")]
@@ -565,7 +565,6 @@ impl App {
                 }
             }
             f.targets.clear();
-            d.insert_temp(key, f);
         });
         if self.page == Page::Playing && g.menu {
             self.back(ctx);

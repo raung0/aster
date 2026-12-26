@@ -43,6 +43,10 @@ impl Default for Adapter {
     }
 }
 impl Adapter {
+    pub fn needs_tick(&self) -> bool {
+        self.moving || self.wheel_active || self.wheel_axis.is_some() || self.swipe_latched
+    }
+
     pub fn read(&mut self, ctx: &egui::Context, dt: f32) -> Gestures {
         let (zoom, menu, back, motion, wheel) = ctx.input(|i| {
             let zoom = i.zoom_delta();

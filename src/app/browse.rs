@@ -3,21 +3,21 @@ use super::{paint::label_with_glow_mode, *};
 impl App {
     pub(super) fn constellation(&self, p: &Painter, r: Rect, scale: f32) {
         p.rect_filled(r, 0., Color32::BLACK);
-        let mut points = Vec::new();
-        for n in 0..76 {
+        let points: [Pos2; 76] = std::array::from_fn(|n| {
             let n = n as f32;
             let x = (n * 0.6180339).fract() + 0.017 * (self.clock * 0.21 + n).sin();
             let y = (n * 0.41421356).fract() + 0.022 * (self.clock * 0.14 + n * 1.7).cos();
-            points.push(r.min + vec2(x * r.width(), y * r.height()));
-        }
+            r.min + vec2(x * r.width(), y * r.height())
+        });
         let limit = r.height() * 0.22;
+        let limit_sq = limit * limit;
         for i in 0..points.len() {
             for j in i + 1..points.len() {
-                let d = points[i].distance(points[j]);
-                if d < limit {
+                let distance_sq = points[i].distance_sq(points[j]);
+                if distance_sq < limit_sq {
                     p.line_segment(
                         [points[i], points[j]],
-                        Stroke::new(scale, white(0.14 * (1. - d / limit))),
+                        Stroke::new(scale, white(0.14 * (1. - distance_sq.sqrt() / limit))),
                     );
                 }
             }
@@ -86,8 +86,18 @@ impl App {
         a
     }
     pub(super) fn poster(&mut self, p: &Painter, r: Rect, item: &Item, alpha: f32) {
-        if let Some(t) = self.image(item, "Primary") {
-            tex_cover(p, r, &t, alpha);
+        let texture = self.image(item, "Primary");
+        Self::paint_poster(p, r, item, texture.as_ref(), alpha);
+    }
+    fn paint_poster(
+        p: &Painter,
+        r: Rect,
+        item: &Item,
+        texture: Option<&TextureHandle>,
+        alpha: f32,
+    ) {
+        if let Some(texture) = texture {
+            tex_cover(p, r, texture, alpha);
         } else {
             // Original, non-art placeholder; actual posters are loaded from Jellyfin.
             let seed = item
@@ -230,36 +240,44 @@ impl App {
         let center = r.center() + vec2(self.detail_shift(p, r, s), 0.);
         let cx = self.x.value;
         let cy = self.y.value;
-        let nx = (r.width() / pitch.x * 0.5).ceil() as i32 + 3;
-        let ny = (r.height() / pitch.y * 0.5).ceil() as i32 + 2;
+        // Bound the lattice by the viewport and the largest possible poster.
+        let margin = tile * 0.74;
+        let first = (r.min - center - margin) / pitch + vec2(cx, cy);
+        let last = (r.max - center + margin) / pitch + vec2(cx, cy);
+        let (columns, rows) = motion::dimensions(n);
+        let lift_strength = ((z - 0.32) / 0.68).clamp(0., 1.);
         let mut cards = Vec::new();
         if n > 0 {
-            for y in cy.round() as i32 - ny..=cy.round() as i32 + ny {
-                for x in cx.round() as i32 - nx..=cx.round() as i32 + nx {
-                    let dist = vec2(x as f32 - cx, y as f32 - cy).length();
-                    let lift = (-dist * dist * 2.7).exp() * ((z - 0.32) / 0.68).clamp(0., 1.);
+            for y in first.y.ceil() as i32..=last.y.floor() as i32 {
+                let row = y.rem_euclid(rows) * columns;
+                for x in first.x.ceil() as i32..=last.x.floor() as i32 {
+                    let dist = vec2(x as f32 - cx, y as f32 - cy).length_sq();
+                    let lift = (-dist * 2.7).exp() * lift_strength;
                     let pos = center + vec2((x as f32 - cx) * pitch.x, (y as f32 - cy) * pitch.y);
                     let rr = Rect::from_center_size(pos, tile * (1. + lift * 0.48));
                     if rr.intersects(r) {
-                        cards.push((dist, rr, x, y, lift, motion::index(x, y, n)));
+                        let index = (row + x.rem_euclid(columns)) as usize % n;
+                        cards.push((dist, rr, x, y, lift, index, None));
                     }
                 }
             }
         }
         cards.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, _, _, _, _, index) in &cards {
+        // Request artwork from the center outward, then paint back to front.
+        for (_, _, _, _, _, index, artwork) in &mut cards {
             let item = self.items[self.visible[*index]].clone();
-            let _ = self.image(&item, "Primary");
+            let texture = self.image(&item, "Primary");
+            *artwork = Some((item, texture));
         }
-        cards.reverse();
         let action = Action::None;
-        let mut rendered = Vec::new();
+        let mut rendered = std::mem::take(&mut self.filter_cards);
+        rendered.clear();
         let mut previous = if transition < 1. {
             self.filter_from_cards.clone()
         } else {
             Vec::new()
         };
-        for (_, mut rr, x, y, lift, index) in cards {
+        for (_, mut rr, x, y, lift, _, artwork) in cards.into_iter().rev() {
             if (self.detail.value > 0.001 || self.page == Page::Detail)
                 && self.selected.is_some()
                 && x == cx.round() as i32
@@ -267,7 +285,7 @@ impl App {
             {
                 continue;
             }
-            let item = self.items[self.visible[index]].clone();
+            let (item, texture) = artwork.unwrap();
             let mut opacity = 1.;
             if transition < 1. {
                 let nearest = previous
@@ -291,7 +309,6 @@ impl App {
                     opacity = blend;
                 }
             }
-            rendered.push((item.clone(), rr, opacity));
             if lift > 0.1 {
                 let shadow = epaint::Shadow {
                     offset: [0, (5. * s * lift).round().clamp(0., 127.) as i8],
@@ -301,12 +318,14 @@ impl App {
                 };
                 p.add(shadow.as_shape(rr, 0.));
             }
-            self.poster(
+            Self::paint_poster(
                 p,
                 rr,
                 &item,
+                texture.as_ref(),
                 (0.65 + 0.35 * lift) * (1. - self.detail.value * 0.35) * opacity,
             );
+            rendered.push((item, rr, opacity));
         }
         for (item, rect, alpha) in previous {
             let alpha = alpha * (1. - blend);
@@ -392,6 +411,16 @@ impl App {
         let pause = 1.4;
         let elapsed = (self.clock - self.title_marquee_started - 0.35).max(0.);
         let phase = elapsed % (2. * (pause + travel));
+        if overflow > 0. {
+            let delay = if phase < pause {
+                pause - phase + (self.title_marquee_started + 0.35 - self.clock).max(0.)
+            } else if phase >= pause + travel && phase < 2. * pause + travel {
+                2. * pause + travel - phase
+            } else {
+                0.016
+            };
+            p.ctx().request_repaint_after_secs(delay);
+        }
         let offset = if phase < pause {
             0.
         } else if phase < pause + travel {
@@ -898,6 +927,9 @@ impl App {
             self.preview = self.image(&item, "Backdrop");
         }
         let blend = ((self.clock - self.preview_since) / 0.25).clamp(0., 1.);
+        if blend < 1. {
+            p.ctx().request_repaint_after_secs(0.016);
+        }
         if let Some(old) = &self.preview_previous {
             tex_fit(p, shifted, old, 1.);
         }

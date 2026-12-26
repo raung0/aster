@@ -334,8 +334,8 @@ pub(super) fn hit(ui: &mut Ui, r: Rect, id: impl std::hash::Hash) -> GestureHit 
             input.pointer.button_pressed(PointerButton::Primary),
         )
     });
-    let result = ui.ctx().data_mut(|d| {
-        let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
+    ui.ctx().data_mut(|d| {
+        let f = d.get_temp_mut_or_default::<GestureFocus>(key);
         if f.enabled {
             f.targets.push((id, r));
             if f.selected.is_none() {
@@ -359,10 +359,8 @@ pub(super) fn hit(ui: &mut Ui, r: Rect, id: impl std::hash::Hash) -> GestureHit 
         if activated {
             f.activate = false;
         }
-        d.insert_temp(key, f);
         GestureHit { focused, activated }
-    });
-    result
+    })
 }
 #[allow(clippy::too_many_arguments)]
 pub(super) fn row(

@@ -13,7 +13,13 @@ impl Spring {
             velocity: 0.0,
         }
     }
+    pub fn is_moving(self) -> bool {
+        self.value != self.target || self.velocity != 0.
+    }
     pub fn update(&mut self, dt: f32, rate: f32) {
+        if !self.is_moving() {
+            return;
+        }
         let dt = dt.clamp(0.0, 0.1);
         let x = self.value - self.target;
         let v = self.velocity + rate * x;

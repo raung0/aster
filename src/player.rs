@@ -118,6 +118,7 @@ struct Core {
     seek_on_load: Option<f64>,
     opening: bool,
     last_poll: std::time::Instant,
+    max_height: f64,
     #[cfg(target_os = "macos")]
     display_assertion: Option<u32>,
 }
@@ -180,6 +181,11 @@ impl Core {
                 seek_on_load: None,
                 opening: false,
                 last_poll: std::time::Instant::now(),
+                max_height: std::env::var("ASTER_VIDEO_MAX_HEIGHT")
+                    .ok()
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .filter(|value| (360. ..=2160.).contains(value))
+                    .unwrap_or(720.),
                 #[cfg(target_os = "macos")]
                 display_assertion: None,
             })
@@ -432,7 +438,7 @@ impl Core {
             }
         }
     }
-    pub fn tick(&mut self, ctx: &egui::Context, width: usize, height: usize) {
+    pub fn tick(&mut self, ctx: &egui::Context, width: usize, height: usize) -> bool {
         self.poll_events();
         if self.last_poll.elapsed().as_millis() >= 100 {
             self.last_poll = std::time::Instant::now();
@@ -443,13 +449,8 @@ impl Core {
         }
         self.keep_display_awake(self.loaded && !self.paused && !self.ended && self.error.is_none());
         // Preserve the viewport aspect ratio when limiting software rendering resolution.
-        let max_height = std::env::var("ASTER_VIDEO_MAX_HEIGHT")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v >= 360. && *v <= 2160.)
-            .unwrap_or(720.);
-        let scale = (max_height * 16. / 9. / width.max(1) as f64)
-            .min(max_height / height.max(1) as f64)
+        let scale = (self.max_height * 16. / 9. / width.max(1) as f64)
+            .min(self.max_height / height.max(1) as f64)
             .min(1.);
         let width = ((width as f64 * scale).round().max(64.) as usize + 3) & !3;
         let height = (height as f64 * scale).round().max(64.) as usize;
@@ -457,7 +458,7 @@ impl Core {
         if !self.loaded
             || (flags & 1 == 0 && self.texture.is_some() && self.size == [width, height])
         {
-            return;
+            return false;
         }
         self.size = [width, height];
         let stride = (width * 4 + 63) & !63;
@@ -496,7 +497,7 @@ impl Core {
         if result < 0 {
             self.error = Some(format!("Video render failed ({result})"));
             self.ended = true;
-            return;
+            return false;
         }
         let mut pixels = Vec::with_capacity(width * height);
         for row in self.buffer[offset..offset + stride * height].chunks_exact(stride) {
@@ -513,6 +514,7 @@ impl Core {
         } else {
             self.texture = Some(ctx.load_texture("mpv-video", image, egui::TextureOptions::LINEAR));
         }
+        true
     }
 }
 impl Drop for Core {
@@ -529,7 +531,12 @@ impl Drop for Core {
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 type Tracks = Vec<(String, String, bool)>;
-#[derive(Clone, Default)]
+#[derive(Default, PartialEq)]
+struct TrackState {
+    tracks: [Tracks; 2],
+    languages: [std::collections::HashMap<String, String>; 2],
+}
+#[derive(Default, PartialEq)]
 struct Snapshot {
     generation: u64,
     texture: Option<egui::TextureHandle>,
@@ -540,8 +547,7 @@ struct Snapshot {
     loaded: bool,
     ended: bool,
     error: Option<String>,
-    tracks: [Tracks; 2],
-    languages: [std::collections::HashMap<String, String>; 2],
+    track_state: Arc<TrackState>,
 }
 enum Work {
     Load(u64, String, f64, bool),
@@ -561,8 +567,7 @@ pub struct Player {
     pub loaded: bool,
     pub ended: bool,
     pub error: Option<String>,
-    tracks: [Tracks; 2],
-    languages: [std::collections::HashMap<String, String>; 2],
+    track_state: Arc<TrackState>,
 }
 impl Player {
     pub fn new(ctx: &egui::Context) -> Result<Self, String> {
@@ -576,10 +581,8 @@ impl Player {
                 let mut core = Core::new();
                 let mut generation = 0;
                 let mut active = false;
-                let mut tracks: [Tracks; 2] = Default::default();
-                let mut languages: [std::collections::HashMap<String, String>; 2] =
-                    Default::default();
-                let mut track_poll = std::time::Instant::now();
+                let mut track_state = Arc::new(TrackState::default());
+                let mut track_poll = None::<std::time::Instant>;
                 loop {
                     let first = if active {
                         rx.recv_timeout(std::time::Duration::from_millis(16))
@@ -597,8 +600,8 @@ impl Player {
                             Work::Load(g, url, start, trailer) => {
                                 generation = g;
                                 active = true;
-                                tracks = Default::default();
-                                languages = Default::default();
+                                track_poll = None;
+                                track_state = Arc::default();
                                 failure = match &mut core {
                                     Ok(p) => p.load(&url, start, trailer).err(),
                                     Err(e) => Some(e.clone()),
@@ -624,25 +627,32 @@ impl Player {
                     let mut state = Snapshot {
                         generation,
                         volume: 80.,
+                        track_state: track_state.clone(),
                         ..Default::default()
                     };
+                    let mut frame_uploaded = false;
                     if let Ok(p) = &mut core {
                         if active && failure.is_none() {
                             let size = dims.load(Ordering::Relaxed);
-                            p.tick(&ctx, (size >> 32) as usize, (size & 0xffffffff) as usize);
+                            frame_uploaded =
+                                p.tick(&ctx, (size >> 32) as usize, (size & 0xffffffff) as usize);
                             if p.loaded
-                                && (tracks[0].is_empty() || track_poll.elapsed().as_millis() >= 500)
+                                && track_poll.is_none_or(|last| last.elapsed().as_millis() >= 500)
                             {
-                                track_poll = std::time::Instant::now();
+                                track_poll = Some(std::time::Instant::now());
+                                let mut updated = TrackState::default();
                                 for sub in [false, true] {
                                     let i = sub as usize;
-                                    tracks[i] = p.tracks(sub);
-                                    languages[i] = tracks[i]
+                                    updated.tracks[i] = p.tracks(sub);
+                                    updated.languages[i] = updated.tracks[i]
                                         .iter()
                                         .filter_map(|(id, _, _)| {
                                             p.track_language(sub, id).map(|lang| (id.clone(), lang))
                                         })
                                         .collect();
+                                }
+                                if *track_state != updated {
+                                    track_state = Arc::new(updated);
                                 }
                             }
                         }
@@ -654,8 +664,7 @@ impl Player {
                         state.loaded = active && p.loaded;
                         state.ended = active && p.ended;
                         state.error = if active { p.error.clone() } else { None };
-                        state.tracks = tracks.clone();
-                        state.languages = languages.clone();
+                        state.track_state = track_state.clone();
                     }
                     if let Some(e) = failure {
                         state.error = Some(e);
@@ -665,10 +674,19 @@ impl Player {
                     if state.ended {
                         active = false;
                     }
-                    if let Ok(mut slot) = out.lock() {
-                        *slot = state;
+                    let changed = if let Ok(mut slot) = out.lock() {
+                        if *slot == state {
+                            false
+                        } else {
+                            *slot = state;
+                            true
+                        }
+                    } else {
+                        false
+                    };
+                    if frame_uploaded || changed {
+                        ctx.request_repaint();
                     }
-                    ctx.request_repaint();
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -685,14 +703,13 @@ impl Player {
             loaded: false,
             ended: false,
             error: None,
-            tracks: Default::default(),
-            languages: Default::default(),
+            track_state: Arc::default(),
         })
     }
     pub fn tick(&mut self, width: usize, height: usize) {
         self.dimensions
             .store(((width as u64) << 32) | height as u64, Ordering::Relaxed);
-        if let Ok(s) = self.shared.try_lock() {
+        if let Ok(s) = self.shared.lock() {
             if s.generation != self.generation {
                 return;
             }
@@ -704,8 +721,7 @@ impl Player {
             self.loaded = s.loaded;
             self.ended = s.ended;
             self.error = s.error.clone();
-            self.tracks.clone_from(&s.tracks);
-            self.languages.clone_from(&s.languages);
+            self.track_state.clone_from(&s.track_state);
         }
     }
     pub fn cmd(&self, args: &[&str]) -> Result<(), String> {
@@ -722,8 +738,7 @@ impl Player {
         self.position = 0.;
         self.duration = 0.;
         self.paused = false;
-        self.tracks = Default::default();
-        self.languages = Default::default();
+        self.track_state = Arc::default();
         self.tx
             .send(Work::Load(self.generation, url.into(), start, trailer))
             .map_err(|e| e.to_string())
@@ -751,13 +766,13 @@ impl Player {
         }
     }
     pub fn tracks(&self, sub: bool) -> Tracks {
-        self.tracks[sub as usize].clone()
+        self.track_state.tracks[sub as usize].clone()
     }
     pub fn track_language(&self, sub: bool, id: &str) -> Option<String> {
         if id == "no" {
             Some("no".into())
         } else {
-            self.languages[sub as usize].get(id).cloned()
+            self.track_state.languages[sub as usize].get(id).cloned()
         }
     }
     pub fn restore_language(&self, sub: bool, language: &str) -> bool {
@@ -765,7 +780,7 @@ impl Player {
         if language == "no" {
             return self.cmd(&["set", property, "no"]).is_ok();
         }
-        self.tracks[sub as usize]
+        self.track_state.tracks[sub as usize]
             .iter()
             .find(|(id, _, _)| {
                 self.track_language(sub, id)
