@@ -1,0 +1,909 @@
+use super::*;
+
+impl App {
+    pub(super) fn start_page_transition(&mut self, from: Page) {
+        fn depth(page: Page) -> i32 {
+            match page {
+                Page::Login => 0,
+                Page::Menu => 1,
+                Page::Grid | Page::Settings => 2,
+                Page::Detail | Page::Filter | Page::Developer => 3,
+                Page::KeyboardTest => 4,
+                Page::Overview => 4,
+                Page::Playing => 5,
+            }
+        }
+        self.outgoing_back = self.back_commit.take();
+        if matches!(
+            (from, self.page),
+            (Page::Menu, Page::Settings) | (Page::Settings, Page::Menu)
+        ) {
+            self.page_scale.set(1.);
+            self.outgoing_scene.clear();
+            self.outgoing_textures.clear();
+            self.outgoing_back = None;
+            return;
+        }
+        let forward = depth(self.page) > depth(from);
+        if forward {
+            self.parent_scenes.push((
+                from,
+                self.last_scene.clone(),
+                self.last_scene_textures.clone(),
+            ));
+            if self.parent_scenes.len() > 8 {
+                self.parent_scenes.remove(0);
+            }
+        } else if let Some(i) = self
+            .parent_scenes
+            .iter()
+            .rposition(|(page, _, _)| *page == self.page)
+        {
+            self.parent_scenes.truncate(i);
+        }
+        // Grid/detail and filters share the live grid, not two page snapshots.
+        if matches!(
+            (from, self.page),
+            (Page::Grid, Page::Detail)
+                | (Page::Detail, Page::Grid)
+                | (Page::Grid, Page::Filter)
+                | (Page::Filter, Page::Grid)
+                | (Page::Detail, Page::Overview)
+                | (Page::Overview, Page::Detail)
+        ) {
+            if from == Page::Overview && self.page == Page::Detail {
+                if let Some((_, start)) = self.outgoing_back {
+                    self.overview.set(1. - start);
+                    self.overview.target = 0.;
+                    self.overview.velocity = -self.back_release_velocity;
+                }
+            }
+            self.outgoing_back = None;
+            self.page_scale.set(1.);
+            self.outgoing_scene.clear();
+            self.outgoing_textures.clear();
+            return;
+        }
+        self.page_forward = depth(self.page) > depth(from);
+        self.outgoing_page = from;
+        self.outgoing_scene = std::mem::take(&mut self.last_scene);
+        self.outgoing_textures = std::mem::take(&mut self.last_scene_textures);
+        self.page_scale
+            .set(self.outgoing_back.map_or(0., |(_, start)| start));
+        self.page_scale.target = 1.;
+        if self.outgoing_back.is_some() {
+            self.page_scale.velocity = self.back_release_velocity;
+        }
+    }
+    fn animate(&mut self, ctx: &Context, dt: f32, screen: Rect) {
+        self.detail.target = if matches!(self.page, Page::Detail | Page::Overview) {
+            1.
+        } else {
+            0.
+        };
+        self.overview.target = if self.page == Page::Overview { 1. } else { 0. };
+        if !self.sheet_drag {
+            self.sheet.target = if self.page == Page::Filter { 1. } else { 0. };
+        }
+        if let Some(i) = self.pending_open {
+            if self.page == Page::Grid
+                && (self.x.value - self.x.target).abs() < 0.025
+                && (self.y.value - self.y.target).abs() < 0.025
+            {
+                self.pending_open = None;
+                self.open(ctx, i);
+            }
+        }
+        if self.page == Page::Detail && self.detail.value > 0.97 {
+            self.load_trailer(ctx);
+        }
+        if let Some(p) = &mut self.player {
+            if self.page == Page::Playing || self.page == Page::Detail {
+                let pixels = ctx.pixels_per_point();
+                p.tick(
+                    (screen.width() * pixels) as usize,
+                    (screen.height() * pixels) as usize,
+                );
+            }
+            if self.page == Page::Detail {
+                self.trailer.target = if p.texture.is_some() && p.loaded {
+                    0.76
+                } else {
+                    0.
+                };
+            }
+        }
+        if self.page == Page::Playing {
+            self.controls.target = if self.clock - self.last_touch < 3.5
+                || self.scrub_active
+                || self.volume_active
+                || self.track_popup.is_some()
+                || self.player.as_ref().is_some_and(|p| p.paused)
+            {
+                1.
+            } else {
+                0.
+            };
+            let loaded = self.player.as_ref().is_some_and(|p| p.loaded);
+            if loaded && !self.reported_start {
+                self.restore_series_tracks();
+                self.reported_start = true;
+                self.report("start");
+            }
+            if loaded && self.clock - self.report_at > 10. {
+                self.report_at = self.clock;
+                self.report("progress");
+            }
+            if self.player.as_ref().is_some_and(|p| p.ended) {
+                let error = self.player.as_mut().and_then(|p| p.error.take());
+                self.exit_play();
+                if let Some(e) = error {
+                    self.notify(e);
+                }
+            }
+        }
+        if !self.sheet_drag {
+            self.sheet.update(dt, 18.);
+        }
+        for (s, r) in [
+            (&mut self.x, 16.),
+            (&mut self.y, 16.),
+            (&mut self.zoom, 13.),
+            (&mut self.detail, 10.),
+            (&mut self.overview, 9.),
+            (&mut self.trailer, 3.),
+            (&mut self.controls, 10.),
+        ] {
+            s.update(dt, r);
+        }
+    }
+}
+
+pub(super) fn scene_scale(viewport: Rect, scale: f32) -> emath::TSTransform {
+    emath::TSTransform::new(viewport.center().to_vec2() * (1. - scale), scale)
+}
+fn paint_scene(
+    p: &Painter,
+    viewport: Rect,
+    scene: &[epaint::ClippedShape],
+    scale: f32,
+    opacity: f32,
+) {
+    let transform = scene_scale(viewport, scale);
+    let mut overlay = p.clone();
+    overlay.set_opacity(opacity);
+    for entry in scene {
+        let mut shape = entry.shape.clone();
+        shape.transform(transform);
+        overlay
+            .with_clip_rect((transform * entry.clip_rect).intersect(viewport))
+            .add(shape);
+    }
+}
+impl eframe::App for App {
+    #[cfg(target_arch = "wasm32")]
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        if let Some(lock) = &self.pointer_lock {
+            lock.update_input(ctx, input);
+        }
+    }
+
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f32().min(0.1);
+        self.last = now;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let focused = ctx.input(|i| i.focused);
+            ctx.set_cursor_icon(CursorIcon::None);
+            if focused {
+                ctx.send_viewport_cmd(ViewportCommand::CursorVisible(false));
+                if !self.cursor_focused || now >= self.cursor_retry_at {
+                    ctx.send_viewport_cmd(ViewportCommand::CursorGrab(
+                        egui::viewport::CursorGrab::Locked,
+                    ));
+                    self.cursor_retry_at = now + std::time::Duration::from_millis(250);
+                }
+            } else if self.cursor_focused {
+                ctx.send_viewport_cmd(ViewportCommand::CursorGrab(
+                    egui::viewport::CursorGrab::None,
+                ));
+                ctx.send_viewport_cmd(ViewportCommand::CursorVisible(true));
+            }
+            self.cursor_focused = focused;
+        }
+        self.clock += dt;
+        let old_scope = (self.page, self.keyboard);
+        self.replies(ctx);
+        self.controls_input(ctx, dt);
+        if self.page == Page::Playing
+            && self.scrub_active
+            && !self.scrub_pending
+            && self.clock - self.scrub_changed >= 0.12
+        {
+            let second = self.scrub_target.floor() as i64;
+            if self.scrub_requested != Some(second) {
+                if let (Some(api), Some(item)) = (self.session.clone(), self.playback_item.clone())
+                {
+                    self.scrub_requested = Some(second);
+                    self.scrub_pending = true;
+                    let generation = self.scrub_generation;
+                    self.job(ctx, async move {
+                        Reply::ScrubPreview(
+                            generation,
+                            second,
+                            api.trickplay_preview(&item.id, second).await.map(|img| {
+                                ColorImage::from_rgba_unmultiplied(
+                                    [img.width() as usize, img.height() as usize],
+                                    img.as_raw(),
+                                )
+                            }),
+                        )
+                    });
+                }
+            }
+        }
+        self.warm_menu(ctx);
+        if !self.forward_drag {
+            self.forward_preview.update(dt, 18.);
+        }
+        if old_scope != (self.page, self.keyboard) {
+            ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
+            self.focus_pan = Vec2::ZERO;
+        }
+        self.animate(ctx, dt, ctx.screen_rect());
+        self.keyboard_slide.target = if self.keyboard { 1. } else { 0. };
+        self.keyboard_slide.update(dt, 18.);
+        if old_scope != (self.page, self.keyboard) {
+            ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
+        }
+        if old_scope.0 != self.page || self.back_commit.is_some() {
+            self.start_page_transition(old_scope.0);
+        }
+        self.page_scale.update(dt, 13.);
+        if !self.back_tracking {
+            self.back_preview.update(dt, 18.);
+        }
+        let preview = self.back_preview.value.clamp(0., 1.);
+        let settings_forward = self.page == Page::Menu
+            && self.menu_index == self.libraries.len()
+            && self.forward_preview.value > 0.001;
+        self.quit_slide.target = if self.quit_open { 1. } else { 0. };
+        if self.page == Page::Menu && !self.quit_open && self.back_tracking {
+            self.quit_slide.value = preview;
+            self.quit_slide.velocity = self.back_preview.velocity;
+        } else if let Some(progress) = self.quit_swipe {
+            self.quit_slide.value = 1. - progress;
+        } else {
+            self.quit_slide.update(dt, 16.);
+        }
+        self.quit_scroll.target = self.quit_index as f32;
+        self.quit_scroll.update(dt, 18.);
+        self.menu_scroll.target = self.menu_index as f32;
+        self.menu_scroll.update(dt, 18.);
+        self.settings_scroll.update(dt, 18.);
+        if self.language_menu.is_some() && !self.language_add && !self.language_remove {
+            self.language_parent_scroll.target = self.language_index as f32;
+        }
+        self.language_parent_scroll.update(dt, 18.);
+        self.language_scroll.update(dt, 18.);
+        self.language_slide.target = if self.language_menu.is_some() { 1. } else { 0. };
+        self.language_slide.update(dt, 16.);
+        self.language_child_slide.target = if self.language_add || self.language_remove {
+            1.
+        } else {
+            0.
+        };
+        self.language_child_slide.update(dt, 16.);
+        self.settings_slide.target = if self.page == Page::Settings { 1. } else { 0. };
+        if self.page == Page::Settings && self.back_tracking {
+            self.settings_slide.value = 1. - preview;
+            self.settings_slide.velocity = -self.back_preview.velocity;
+        } else if settings_forward {
+            self.settings_slide.value = self.forward_preview.value;
+            self.settings_slide.velocity = self.forward_preview.velocity;
+        } else {
+            self.settings_slide.update(dt, 16.);
+        }
+        // Enter from below, leave above; keep horizontal column springs independent.
+        for (spring, open) in [
+            (
+                &mut self.settings_y,
+                self.page == Page::Settings || settings_forward,
+            ),
+            (&mut self.language_y, self.language_menu.is_some()),
+            (
+                &mut self.language_child_y,
+                self.language_add || self.language_remove,
+            ),
+        ] {
+            if open && spring.target < 0. && spring.value <= -0.99 {
+                spring.set(1.);
+            }
+            spring.target = if open {
+                0.
+            } else if spring.target == 1. {
+                1.
+            } else {
+                -1.
+            };
+            spring.update(dt, 16.);
+        }
+        if self.page == Page::Settings && self.back_tracking {
+            self.settings_y.value = -preview;
+            self.settings_y.velocity = -self.back_preview.velocity;
+        } else if settings_forward {
+            self.settings_y.value = 1. - self.forward_preview.value;
+            self.settings_y.velocity = -self.forward_preview.velocity;
+        }
+        // Preview the next column without changing the committed navigation state.
+        if let Some(q) = self.settings_forward_swipe {
+            if let Some(sub) = self.language_menu {
+                self.language_child_exit_rows =
+                    if self.language_index == self.language_priorities[sub as usize].len() {
+                        let mut rows = self.language_choices(sub);
+                        rows.push("cancel".into());
+                        rows
+                    } else {
+                        vec!["remove".into(), "cancel".into()]
+                    };
+                self.language_child_exit_index = 0;
+                self.language_child_exit_scroll = 0.;
+                self.language_child_slide.value = q;
+                self.language_child_y.value = 1. - q;
+                self.language_child_y.target = 1.;
+                self.language_child_y.velocity = 0.;
+            } else {
+                let sub = self.settings_scroll.target as usize == 4;
+                self.language_exit_rows = self.language_rows(sub);
+                self.language_exit_index = self.language_focus[sub as usize]
+                    .min(self.language_exit_rows.len().saturating_sub(1));
+                self.language_slide.value = q;
+                self.language_y.value = 1. - q;
+                self.language_y.target = 1.;
+                self.language_y.velocity = 0.;
+            }
+        }
+        if let Some(q) = self.settings_back_swipe {
+            if self.language_add || self.language_remove {
+                self.language_child_slide.value = 1. - q;
+                self.language_child_y.value = -q;
+            } else {
+                self.language_slide.value = 1. - q;
+                self.language_y.value = -q;
+            }
+        }
+        // Shared-grid transitions use the original live layout, not a second zoom.
+        if preview > 0. && self.page == Page::Detail && !self.keyboard {
+            self.detail.value = 1. - preview;
+            self.detail.velocity = -self.back_preview.velocity;
+        }
+        if preview > 0. && self.page == Page::Overview && !self.browsing && !self.keyboard {
+            self.overview.value = 1. - preview;
+            self.overview.velocity = -self.back_preview.velocity;
+        }
+        if preview > 0. && self.page == Page::Filter && !self.keyboard {
+            self.sheet.value = 1. - preview;
+            self.sheet.velocity = -self.back_preview.velocity;
+        }
+        if self.page == Page::Grid && self.forward_preview.value > 0.001 {
+            self.detail.value = self.forward_preview.value;
+        }
+        if self.page == Page::Detail && (self.forward_drag || self.forward_preview.value > 0.001) {
+            self.overview.value = self.forward_preview.value;
+            self.overview.velocity = self.forward_preview.velocity;
+        }
+        let drawn_scope = (self.page, self.keyboard);
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(Color32::BLACK))
+            .show(ctx, |ui| {
+                let viewport = ui.max_rect();
+                let progress = self.page_scale.value.clamp(0., 1.);
+                let scale = if self.page_forward {
+                    0.84 + 0.16 * progress
+                } else {
+                    1.16 - 0.16 * progress
+                };
+                // Layout at the final size; zoom the paint layer, not the fonts.
+                let r = viewport;
+                let s = (r.height() / 810.).min(r.width() / 1100.).max(0.35);
+                let layer = LayerId::new(Order::Middle, Id::new("aster-page-scene"));
+                let p = ctx.layer_painter(layer).with_clip_rect(viewport);
+                if has_constellation(self.page) {
+                    self.constellation(&p, viewport, 1.);
+                }
+                let scene_start =
+                    ctx.graphics(|g| g.get(layer).map_or(0, |list| list.all_entries().count()));
+                if !has_constellation(self.page) {
+                    p.rect_filled(viewport, 0., Color32::BLACK);
+                }
+                ui.ctx().data_mut(|d| {
+                    let key = GestureFocus::id();
+                    let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
+                    f.enabled = matches!(
+                        self.page,
+                        Page::Login
+                            | Page::Filter
+                            | Page::Overview
+                            | Page::Settings
+                            | Page::Developer
+                            | Page::KeyboardTest
+                    );
+                    f.targets.clear();
+                    d.insert_temp(key, f);
+                });
+                if self.keyboard {
+                    ui.ctx().data_mut(|d| {
+                        let key = GestureFocus::id();
+                        let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
+                        f.enabled = false;
+                        d.insert_temp(key, f);
+                    });
+                }
+                let mut a = match self.page {
+                    Page::Login => self.login_ui(ui, &p, r, s),
+                    Page::Menu | Page::Settings => {
+                        let t = self.settings_slide.value.clamp(0., 1.);
+                        let active = self.page == Page::Settings;
+                        let font = FontId::proportional(MENU_FONT_SIZE * s);
+                        let width = |text: &str| {
+                            p.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+                                .size()
+                                .x
+                        };
+                        let menu_width = self
+                            .libraries
+                            .iter()
+                            .map(|lib| width(&lib.name.to_lowercase()))
+                            .chain(std::iter::once(width("settings")))
+                            .fold(0.0_f32, f32::max);
+                        let settings_width = [
+                            format!("server: {}", self.server),
+                            format!(
+                                "background trailers: {}",
+                                if self.autoplay_trailer { "on" } else { "off" }
+                            ),
+                            format!(
+                                "invert grid movement: {}",
+                                if self.invert_grid_pan { "on" } else { "off" }
+                            ),
+                            "preferred audio".into(),
+                            "preferred subtitles".into(),
+                            "toggle fullscreen".into(),
+                            "quit aster".into(),
+                            "sign out".into(),
+                        ]
+                        .iter()
+                        .map(|x| width(x))
+                        .fold(0.0_f32, f32::max)
+                        .min(r.width() * 0.55);
+                        let l = self.language_slide.value.clamp(0., 1.);
+                        let c = self.language_child_slide.value.clamp(0., 1.);
+                        let gap = 24. * s;
+                        if let Some(sub) = self.language_menu {
+                            self.language_exit_rows = self.language_rows(sub);
+                            self.language_exit_index = if self.language_add || self.language_remove
+                            {
+                                self.language_focus[sub as usize]
+                            } else {
+                                self.language_index
+                            };
+                            if self.language_add || self.language_remove {
+                                self.language_child_exit_rows = self.language_child_rows(sub);
+                                self.language_child_exit_index = self.language_index;
+                                self.language_child_exit_scroll = self.language_scroll.value;
+                            }
+                        }
+                        let parent_rows = self.language_exit_rows.clone();
+                        let parent_width = parent_rows
+                            .iter()
+                            .map(|x| width(Self::language_label(x)))
+                            .fold(0.0_f32, f32::max);
+                        let shift = l * (menu_width + gap) + c * (settings_width + gap);
+                        let q = self.quit_slide.value.clamp(0., 1.);
+                        let quit_width = width("quit?").max(width("yes")).max(width("no")) + gap;
+                        let base = self.menu_with_slide(
+                            ui,
+                            &p.with_clip_rect(r),
+                            r.translate(vec2(-shift + q * (quit_width + 38. * s), 0.)),
+                            s,
+                            t.max(q),
+                        );
+                        if q > 0.001 {
+                            let x = r.left() + 65. * s - (1. - q) * quit_width;
+                            let y = r.center().y - self.quit_scroll.value * MENU_ROW_HEIGHT * s;
+                            let painter = p.with_clip_rect(r);
+                            label(
+                                &painter,
+                                pos2(x, y - MENU_ROW_HEIGHT * s),
+                                "quit?",
+                                MENU_FONT_SIZE * s,
+                                q * 0.78,
+                                false,
+                            );
+                            for (i, text) in ["yes", "no"].iter().enumerate() {
+                                label(
+                                    &painter,
+                                    pos2(x, y + i as f32 * MENU_ROW_HEIGHT * s),
+                                    text,
+                                    MENU_FONT_SIZE * s,
+                                    q,
+                                    self.quit_open && self.quit_index == i,
+                                );
+                            }
+                        }
+                        if t > 0.001 || active {
+                            let split = r.left() + (65. - 38. * t) * s + menu_width + gap - shift;
+                            let lx = split + settings_width + gap;
+                            let cx = lx + parent_width + gap;
+                            let panel = Rect::from_min_size(
+                                pos2(split, r.top() + self.settings_y.value * r.height()),
+                                vec2(settings_width, r.height()),
+                            );
+                            let painter = p.with_clip_rect(r.intersect(Rect::from_min_max(
+                                pos2(split, r.top()),
+                                pos2(lx - gap, r.bottom()),
+                            )));
+                            let result = self.settings(ui, &painter, panel, s);
+                            if self.language_menu.is_some() || l > 0.001 {
+                                let child = self.language_add || self.language_remove;
+                                let index = self.language_exit_index;
+                                let scroll = if self.language_menu.is_none()
+                                    && self.settings_forward_swipe.is_some()
+                                {
+                                    index as f32
+                                } else {
+                                    self.language_parent_scroll.value
+                                };
+                                let lp = Rect::from_min_size(
+                                    pos2(lx, r.top() + self.language_y.value * r.height()),
+                                    vec2(parent_width, r.height()),
+                                );
+                                self.language_ui(
+                                    &p.with_clip_rect(r),
+                                    lp,
+                                    s,
+                                    &parent_rows,
+                                    scroll,
+                                    index,
+                                    self.language_menu.is_some() && !child,
+                                    1. - 0.65 * c,
+                                );
+                                if child
+                                    || c > 0.001
+                                    || (self.language_child_y.target == -1.
+                                        && self.language_child_y.value > -1.)
+                                {
+                                    let index = self.language_child_exit_index;
+                                    let scroll = if child {
+                                        self.language_scroll.value
+                                    } else {
+                                        self.language_child_exit_scroll
+                                    };
+                                    let cp = Rect::from_min_size(
+                                        pos2(
+                                            cx,
+                                            r.top() + self.language_child_y.value * r.height(),
+                                        ),
+                                        vec2((r.right() - cx).max(1.), r.height()),
+                                    );
+                                    // Move the entire scroll viewport, not an unbounded list of labels.
+                                    self.language_ui(
+                                        &p.with_clip_rect(r.intersect(cp)),
+                                        cp,
+                                        s,
+                                        &self.language_child_exit_rows,
+                                        scroll,
+                                        index,
+                                        child,
+                                        1.,
+                                    );
+                                }
+                            }
+                            if active {
+                                result
+                            } else {
+                                base
+                            }
+                        } else {
+                            base
+                        }
+                    }
+                    Page::Grid => {
+                        let base = self.grid(ui, &p, r, s);
+                        if self.detail.value > 0.001 && self.selected.is_some() {
+                            self.detail_panel(ui, &p, r, s);
+                        }
+                        if self.sheet.value > 0.001 {
+                            self.filter_ui(ui, &p, r, s);
+                            Action::None
+                        } else {
+                            base
+                        }
+                    }
+                    Page::Detail => {
+                        self.grid(ui, &p, r, s);
+                        let action = self.detail_panel(ui, &p, r, s);
+                        if self.overview.value > 0.001 {
+                            self.overview_ui(ui, &p, r, s);
+                            Action::None
+                        } else {
+                            action
+                        }
+                    }
+                    Page::Overview => {
+                        self.grid(ui, &p, r, s);
+                        // The detail panel is only a visual background here.
+                        // Its hidden actions must not enter the overview focus graph.
+                        let key = GestureFocus::id();
+                        let enabled = ui.ctx().data_mut(|d| {
+                            let f = d.get_temp_mut_or_default::<GestureFocus>(key);
+                            std::mem::replace(&mut f.enabled, false)
+                        });
+                        self.detail_panel(ui, &p, r, s);
+                        ui.ctx().data_mut(|d| {
+                            d.get_temp_mut_or_default::<GestureFocus>(key).enabled =
+                                enabled && self.overview.value > 0.999;
+                        });
+                        self.overview_ui(ui, &p, r, s)
+                    }
+                    Page::Filter => {
+                        self.grid(ui, &p, r, s);
+                        if self.sheet_drag || self.sheet.value < 0.98 {
+                            ui.ctx().data_mut(|d| {
+                                let key = GestureFocus::id();
+                                let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
+                                f.enabled = false;
+                                d.insert_temp(key, f);
+                            });
+                            self.filter_ui(ui, &p, r, s);
+                            Action::None
+                        } else {
+                            self.filter_ui(ui, &p, r, s)
+                        }
+                    }
+                    Page::Developer => {
+                        let rr = Rect::from_center_size(
+                            r.center(),
+                            vec2(r.width() * 0.7, MENU_ROW_HEIGHT * s),
+                        );
+                        if row(
+                            ui,
+                            &p,
+                            rr,
+                            "soft keyboard test",
+                            MENU_FONT_SIZE * s,
+                            false,
+                            "keyboard-test",
+                            1.,
+                        ) {
+                            Action::KeyboardTest
+                        } else {
+                            Action::None
+                        }
+                    }
+                    Page::KeyboardTest => {
+                        let rr = Rect::from_center_size(
+                            pos2(
+                                r.center().x,
+                                r.top()
+                                    + (r.height()
+                                        - ((58. * s).min(r.height() * 0.075) * 5. + 7. * s)
+                                        - 16. * s)
+                                        / 2.,
+                            ),
+                            vec2((900. * s).min(r.width() * 0.88), 60. * s),
+                        );
+                        p.rect_filled(rr, 12. * s, Color32::from_rgb(24, 24, 27));
+                        let field_painter = p.with_clip_rect(rr.shrink(14. * s));
+                        input_text(
+                            &field_painter,
+                            rr.left_center() + vec2(20. * s, 0.),
+                            &self.keyboard_test,
+                            26. * s,
+                            1.,
+                            self.keyboard.then_some(self.caret),
+                        );
+                        if hit(ui, rr, "test-field").clicked() {
+                            Action::Field(Field::Test)
+                        } else {
+                            Action::None
+                        }
+                    }
+                    Page::Playing => self.playback(ui, &p, r, s),
+                };
+                if (self.keyboard || self.keyboard_slide.value > 0.001)
+                    && matches!(self.page, Page::Login | Page::Filter | Page::KeyboardTest)
+                {
+                    let focus = ui.ctx().data_mut(|d| {
+                        let key = GestureFocus::id();
+                        let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
+                        let saved = f.clone();
+                        f.enabled = self.keyboard;
+                        d.insert_temp(key, f);
+                        saved
+                    });
+                    let k = self.keyboard(ui, &p, r, s);
+                    if !self.keyboard {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(GestureFocus::id(), focus));
+                    }
+                    if !matches!(k, Action::None) {
+                        a = k;
+                    }
+                }
+                if !self.status.is_empty() && self.clock - self.status_at < 7. {
+                    let yy = if self.keyboard {
+                        r.bottom() - 300. * s
+                    } else {
+                        r.bottom() - 26. * s
+                    };
+                    let rr = Rect::from_center_size(
+                        pos2(r.center().x, yy),
+                        vec2(r.width() * 0.75, 35. * s),
+                    );
+                    p.rect_filled(rr, 6., black(0.9));
+                    centered(&p, rr, &self.status, 15. * s, white(0.95));
+                }
+                self.last_scene = ctx.graphics(|g| {
+                    g.get(layer)
+                        .map(|list| list.all_entries().skip(scene_start).cloned().collect())
+                        .unwrap_or_default()
+                });
+                self.last_scene_textures = self.textures.values().cloned().collect();
+                paint::retain_glow_textures(ctx, &mut self.last_scene_textures);
+                if let Some(texture) = self
+                    .player
+                    .as_ref()
+                    .and_then(|player| player.texture.clone())
+                {
+                    self.last_scene_textures.push(texture);
+                }
+                if progress < 0.999 {
+                    if self.page_forward {
+                        ctx.transform_layer_shapes(layer, scene_scale(viewport, scale));
+                        self.paint_live_background(
+                            &p,
+                            viewport,
+                            self.outgoing_page,
+                            1. + 0.16 * progress,
+                            1. - progress,
+                        );
+                        paint_scene(
+                            &p,
+                            viewport,
+                            &self.outgoing_scene,
+                            1. + 0.16 * progress,
+                            1. - progress,
+                        );
+                    } else {
+                        // Reverse the entry composition: parent on top, child underneath.
+                        ctx.transform_layer_shapes(
+                            layer,
+                            scene_scale(viewport, 1. + 0.16 * (1. - progress)),
+                        );
+                        // Draw the child opaque, then the parent with the original entry opacity.
+                        self.paint_live_background(
+                            &p,
+                            viewport,
+                            self.outgoing_page,
+                            1. - 0.16 * progress,
+                            1.,
+                        );
+                        paint_scene(&p, viewport, &self.outgoing_scene, 1. - 0.16 * progress, 1.);
+                        self.paint_live_background(
+                            &p,
+                            viewport,
+                            self.page,
+                            1. + 0.16 * (1. - progress),
+                            progress,
+                        );
+                        paint_scene(
+                            &p,
+                            viewport,
+                            &self.last_scene,
+                            1. + 0.16 * (1. - progress),
+                            progress,
+                        );
+                    }
+                } else {
+                    self.outgoing_scene.clear();
+                    self.outgoing_textures.clear();
+                    if preview > 0.001
+                        && !self.keyboard
+                        && !matches!(
+                            self.page,
+                            Page::Detail
+                                | Page::Filter
+                                | Page::Settings
+                                | Page::Menu
+                                | Page::Overview
+                        )
+                    {
+                        let parent = if self.page == Page::Grid && !self.back_visual_swipe {
+                            self.parent_scenes
+                                .iter()
+                                .rev()
+                                .find(|(page, _, _)| *page == Page::Menu)
+                        } else {
+                            self.parent_scenes.last()
+                        };
+                        if let Some((page, scene, _)) = parent {
+                            ctx.transform_layer_shapes(
+                                layer,
+                                scene_scale(viewport, 1. - 0.16 * preview),
+                            );
+                            self.paint_live_background(
+                                &p,
+                                viewport,
+                                *page,
+                                1. + 0.16 * (1. - preview),
+                                preview,
+                            );
+                            paint_scene(&p, viewport, scene, 1. + 0.16 * (1. - preview), preview);
+                        }
+                    }
+                }
+                if self.page == Page::Menu
+                    && self.menu_index < self.libraries.len()
+                    && self.forward_preview.value > 0.001
+                {
+                    let t = self.forward_preview.value.clamp(0., 1.);
+                    let warm = self
+                        .libraries
+                        .get(self.menu_index)
+                        .and_then(|lib| self.warm_libraries.get(&lib.id))
+                        .cloned();
+                    if let Some(items) = warm {
+                        let layer =
+                            LayerId::new(Order::Foreground, Id::new("forward-grid-preview"));
+                        let painter = ctx.layer_painter(layer).with_clip_rect(viewport);
+                        let mut painter = painter;
+                        painter.set_opacity(t);
+                        painter.rect_filled(viewport, 0., Color32::BLACK);
+                        let pitch = vec2(142. * s, 210. * s) * (0.84 + 0.16 * t);
+                        if !items.is_empty() {
+                            let nx = (r.width() / pitch.x / 2.).ceil() as i32;
+                            let ny = (r.height() / pitch.y / 2.).ceil() as i32;
+                            for y in -ny..=ny {
+                                for x in -nx..=nx {
+                                    let i = motion::index(x, y, items.len());
+                                    let rect = Rect::from_center_size(
+                                        r.center() + vec2(x as f32 * pitch.x, y as f32 * pitch.y),
+                                        pitch - vec2(7., 7.) * s,
+                                    );
+                                    self.poster(&painter, rect, &items[i], 1.);
+                                }
+                            }
+                        }
+                    }
+                }
+                if self.settings_forward_swipe.is_none()
+                    && self.settings_back_swipe.is_none()
+                    && preview <= 0.001
+                    && !self.back_tracking
+                    && !self.forward_drag
+                    && self.forward_preview.value <= 0.001
+                {
+                    self.action(ctx, a);
+                }
+                if drawn_scope.0 != self.page {
+                    self.start_page_transition(drawn_scope.0);
+                }
+                ctx.data_mut(|d| {
+                    let key = GestureFocus::id();
+                    let mut f = d.get_temp::<GestureFocus>(key).unwrap_or_default();
+                    if !f.targets.iter().any(|(id, _)| Some(*id) == f.selected) {
+                        f.selected = f.targets.first().map(|(id, _)| *id);
+                    }
+                    f.activate = false;
+                    d.insert_temp(key, f);
+                });
+                if drawn_scope != (self.page, self.keyboard) {
+                    ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
+                    self.focus_pan = Vec2::ZERO;
+                }
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+}

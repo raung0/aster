@@ -1,8 +1,25 @@
+#[cfg(not(target_arch = "wasm32"))]
 use reqwest::blocking::Client;
 use reqwest::header::AUTHORIZATION;
+#[cfg(target_arch = "wasm32")]
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
+
+macro_rules! io {
+    ($operation:expr) => {{
+        #[cfg(target_arch = "wasm32")]
+        {
+            $operation.await
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            $operation
+        }
+    }};
+}
 use url::Url;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -84,6 +101,7 @@ pub struct SavedSession {
     token: String,
     device: String,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl SavedSession {
     pub(crate) fn path() -> Result<std::path::PathBuf> {
         let root = if cfg!(target_os = "windows") {
@@ -136,6 +154,23 @@ impl SavedSession {
         }
     }
 }
+#[cfg(target_arch = "wasm32")]
+impl SavedSession {
+    pub fn load() -> Option<Self> {
+        crate::platform::load("session.json")
+    }
+
+    pub fn save(&self) -> Result<()> {
+        crate::platform::save("session.json", self)
+    }
+
+    pub fn forget() -> Result<()> {
+        crate::platform::storage()?
+            .remove_item("aster:session.json")
+            .map_err(|_| "Could not remove browser session".into())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Auth {
@@ -182,6 +217,7 @@ impl Jellyfin {
             let p = format!("{}/", base.path());
             base.set_path(&p);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let http = Client::builder()
             .user_agent(concat!("aster/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(22))
@@ -189,19 +225,29 @@ impl Jellyfin {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?;
+        #[cfg(target_arch = "wasm32")]
+        let http = Client::new();
+        #[cfg(target_arch = "wasm32")]
+        let device = format!(
+            "aster-web-{}-{}",
+            js_sys::Date::now(),
+            js_sys::Math::random()
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let device = format!(
+            "aster-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
         Ok(Self {
             base,
             http,
             user: String::new(),
             token: String::new(),
-            device: format!(
-                "aster-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos()
-            ),
+            device,
         })
     }
     pub fn restore(saved: SavedSession) -> Result<Self> {
@@ -220,15 +266,15 @@ impl Jellyfin {
             device: self.device.clone(),
         }
     }
-    pub fn connect(server: &str, username: &str, password: &str) -> Result<Self> {
+    pub async fn connect(server: &str, username: &str, password: &str) -> Result<Self> {
         let mut s = Self::client(server)?;
-        let response = s
+        let response = io!(s
             .http
             .post(s.url("Users/AuthenticateByName")?)
             .header(AUTHORIZATION, s.authorization())
             .json(&json!({"Username":username,"Pw":password}))
-            .send()
-            .map_err(|e| format!("Connection failed: {}", e.without_url()))?;
+            .send())
+        .map_err(|e| format!("Connection failed: {}", e.without_url()))?;
         let status = response.status();
         if !status.is_success() {
             let hint = match status.as_u16() {
@@ -241,8 +287,7 @@ impl Jellyfin {
             };
             return Err(format!("Login refused: {status}.{hint}"));
         }
-        let auth: Auth = response
-            .json()
+        let auth: Auth = io!(response.json())
             .map_err(|e| format!("Invalid Jellyfin login response: {}", e.without_url()))?;
         s.user = auth.user.id;
         s.token = auth.access_token;
@@ -262,42 +307,44 @@ impl Jellyfin {
     fn url(&self, path: &str) -> Result<Url> {
         self.base.join(path).map_err(|e| e.to_string())
     }
-    fn get<T: serde::de::DeserializeOwned>(
+    async fn get<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         params: &[(&str, &str)],
     ) -> Result<T> {
-        self.http
+        let response = io!(self
+            .http
             .get(self.url(path)?)
             .header(AUTHORIZATION, self.authorization())
             .query(params)
-            .send()
-            .map_err(|e| e.without_url().to_string())?
-            .error_for_status()
-            .map_err(|e| e.without_url().to_string())?
-            .json()
-            .map_err(|e| e.to_string())
+            .send())
+        .map_err(|e| e.without_url().to_string())?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?;
+        io!(response.json()).map_err(|e| e.to_string())
     }
-    fn post(&self, path: &str, body: serde_json::Value) -> Result<()> {
-        self.http
+    async fn post(&self, path: &str, body: serde_json::Value) -> Result<()> {
+        io!(self
+            .http
             .post(self.url(path)?)
             .header(AUTHORIZATION, self.authorization())
             .json(&body)
-            .send()
-            .map_err(|e| e.without_url().to_string())?
-            .error_for_status()
-            .map_err(|e| e.without_url().to_string())?;
+            .send())
+        .map_err(|e| e.without_url().to_string())?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?;
         Ok(())
     }
-    pub fn logout(&self) -> Result<()> {
-        self.post("Sessions/Logout", json!({}))
+    pub async fn logout(&self) -> Result<()> {
+        self.post("Sessions/Logout", json!({})).await
     }
-    pub fn libraries(&self) -> Result<Vec<Item>> {
+    pub async fn libraries(&self) -> Result<Vec<Item>> {
         Ok(self
-            .get::<Items>(&format!("Users/{}/Views", self.user), &[])?
+            .get::<Items>(&format!("Users/{}/Views", self.user), &[])
+            .await?
             .items)
     }
-    pub fn collection(&self, parent: Option<&str>, types: &str) -> Result<Vec<Item>> {
+    pub async fn collection(&self, parent: Option<&str>, types: &str) -> Result<Vec<Item>> {
         let mut result = Vec::new();
         let mut offset = 0;
         loop {
@@ -324,7 +371,7 @@ impl Jellyfin {
             if !types.is_empty() {
                 query.push(("IncludeItemTypes", types));
             }
-            let page: Items = self.get("Items", &query)?;
+            let page: Items = self.get("Items", &query).await?;
             let len = page.items.len();
             result.extend(page.items);
             offset += len;
@@ -334,7 +381,7 @@ impl Jellyfin {
         }
         Ok(result)
     }
-    pub fn seasons(&self, series: &str) -> Result<Vec<Item>> {
+    pub async fn seasons(&self, series: &str) -> Result<Vec<Item>> {
         Ok(self
             .get::<Items>(
                 &format!("Shows/{series}/Seasons"),
@@ -343,10 +390,11 @@ impl Jellyfin {
                     ("Fields", FIELDS),
                     ("EnableUserData", "true"),
                 ],
-            )?
+            )
+            .await?
             .items)
     }
-    pub fn episodes(&self, series: &str) -> Result<Vec<Item>> {
+    pub async fn episodes(&self, series: &str) -> Result<Vec<Item>> {
         Ok(self
             .get::<Items>(
                 &format!("Shows/{series}/Episodes"),
@@ -355,16 +403,18 @@ impl Jellyfin {
                     ("Fields", FIELDS),
                     ("EnableUserData", "true"),
                 ],
-            )?
+            )
+            .await?
             .items)
     }
-    pub fn trailers(&self, id: &str) -> Result<Vec<Item>> {
+    pub async fn trailers(&self, id: &str) -> Result<Vec<Item>> {
         self.get(
             &format!("Items/{id}/LocalTrailers"),
             &[("UserId", &self.user)],
         )
+        .await
     }
-    pub fn trickplay_preview(&self, id: &str, second: i64) -> Result<image::RgbaImage> {
+    pub async fn trickplay_preview(&self, id: &str, second: i64) -> Result<image::RgbaImage> {
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
         struct Tile {
@@ -375,10 +425,12 @@ impl Jellyfin {
             interval: u64,
             thumbnail_count: u64,
         }
-        let metadata: serde_json::Value = self.get(
-            &format!("Items/{id}"),
-            &[("userId", &self.user), ("fields", "Trickplay")],
-        )?;
+        let metadata: serde_json::Value = self
+            .get(
+                &format!("Items/{id}"),
+                &[("userId", &self.user), ("fields", "Trickplay")],
+            )
+            .await?;
         let sources = metadata
             .get("Trickplay")
             .and_then(|v| v.as_object())
@@ -412,16 +464,15 @@ impl Jellyfin {
         let per_sheet = u64::from(tile.tile_width) * u64::from(tile.tile_height);
         let sheet = frame / per_sheet;
         let offset = frame % per_sheet;
-        let bytes = self
+        let response = io!(self
             .http
             .get(self.url(&format!("Videos/{id}/Trickplay/{width}/{sheet}.jpg"))?)
             .header(AUTHORIZATION, self.authorization())
-            .send()
-            .map_err(|e| e.without_url().to_string())?
-            .error_for_status()
-            .map_err(|e| e.without_url().to_string())?
-            .bytes()
-            .map_err(|e| e.to_string())?;
+            .send())
+        .map_err(|e| e.without_url().to_string())?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?;
+        let bytes = io!(response.bytes()).map_err(|e| e.to_string())?;
         let image = image::load_from_memory(&bytes)
             .map_err(|e| e.to_string())?
             .to_rgba8();
@@ -437,55 +488,68 @@ impl Jellyfin {
                 .to_image(),
         )
     }
-    pub fn image(&self, id: &str, kind: &str, width: u32, tag: &str) -> Result<image::RgbaImage> {
-        use std::hash::{Hash, Hasher};
-        let root = if cfg!(target_os = "macos") {
-            std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join("Library/Caches"))
-        } else if cfg!(target_os = "windows") {
-            std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
-        } else {
-            std::env::var_os("XDG_CACHE_HOME")
-                .map(std::path::PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join(".cache"))
-                })
-        };
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        (self.base.as_str(), &self.user, id, kind, width, tag).hash(&mut hash);
-        let path = root.map(|root| {
-            root.join("aster-jellyfin")
-                .join("artwork")
-                .join(format!("{:016x}.img", hash.finish()))
-        });
-        if let Some(path) = &path {
-            let fresh = !tag.is_empty()
-                || std::fs::metadata(path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|time| time.elapsed().ok())
-                    .is_some_and(|age| age < Duration::from_secs(86400));
-            if fresh {
-                if let Ok(bytes) = std::fs::read(path) {
-                    if let Ok(img) = image::load_from_memory(&bytes) {
-                        return Ok(img.to_rgba8());
+    pub async fn image(
+        &self,
+        id: &str,
+        kind: &str,
+        width: u32,
+        tag: &str,
+    ) -> Result<image::RgbaImage> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let path = {
+            use std::hash::{Hash, Hasher};
+            let root = if cfg!(target_os = "macos") {
+                std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join("Library/Caches"))
+            } else if cfg!(target_os = "windows") {
+                std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+            } else {
+                std::env::var_os("XDG_CACHE_HOME")
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join(".cache"))
+                    })
+            };
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            (self.base.as_str(), &self.user, id, kind, width, tag).hash(&mut hash);
+            let path = root.map(|root| {
+                root.join("aster-jellyfin")
+                    .join("artwork")
+                    .join(format!("{:016x}.img", hash.finish()))
+            });
+            if let Some(path) = &path {
+                let fresh = !tag.is_empty()
+                    || std::fs::metadata(path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|time| time.elapsed().ok())
+                        .is_some_and(|age| age < Duration::from_secs(86400));
+                if fresh {
+                    if let Ok(bytes) = std::fs::read(path) {
+                        if let Ok(img) = image::load_from_memory(&bytes) {
+                            return Ok(img.to_rgba8());
+                        }
                     }
                 }
             }
-        }
+            path
+        };
+        #[cfg(target_arch = "wasm32")]
+        let _ = tag;
         let url = self.url(&format!("Items/{id}/Images/{kind}"))?;
-        let response = self
+        let response = io!(self
             .http
             .get(url)
             .header(AUTHORIZATION, self.authorization())
             .query(&[("maxWidth", width.to_string()), ("quality", "90".into())])
-            .send()
-            .map_err(|e| e.without_url().to_string())?
-            .error_for_status()
-            .map_err(|e| e.without_url().to_string())?;
-        let bytes = response.bytes().map_err(|e| e.to_string())?;
+            .send())
+        .map_err(|e| e.without_url().to_string())?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?;
+        let bytes = io!(response.bytes()).map_err(|e| e.to_string())?;
         let decoded = image::load_from_memory(&bytes)
             .map_err(|e| e.to_string())?
             .to_rgba8();
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = path {
             if let Some(parent) = path.parent() {
                 if std::fs::create_dir_all(parent).is_ok() {
@@ -508,37 +572,35 @@ impl Jellyfin {
             .append_pair("api_key", &self.token);
         Ok(url.to_string())
     }
-    pub fn report(&self, event: &str, item: &Item, seconds: f64, paused: bool) -> Result<()> {
+    pub async fn report(&self, event: &str, item: &Item, seconds: f64, paused: bool) -> Result<()> {
         let path = match event {
             "start" => "Sessions/Playing",
             "stop" => "Sessions/Playing/Stopped",
             _ => "Sessions/Playing/Progress",
         };
-        self.post(path,json!({"ItemId":item.id,"PositionTicks":(seconds.max(0.)*10_000_000.) as i64,"IsPaused":paused,"CanSeek":true,"PlayMethod":"DirectPlay"}))
+        self.post(path,json!({"ItemId":item.id,"PositionTicks":(seconds.max(0.)*10_000_000.) as i64,"IsPaused":paused,"CanSeek":true,"PlayMethod":"DirectPlay"})).await
     }
-    pub fn favorite(&self, item: &Item) -> Result<()> {
+    pub async fn favorite(&self, item: &Item) -> Result<()> {
         let path = format!("Users/{}/FavoriteItems/{}", self.user, item.id);
         let req = if item.user_data.is_favorite {
             self.http.delete(self.url(&path)?)
         } else {
             self.http.post(self.url(&path)?)
         };
-        req.header(AUTHORIZATION, self.authorization())
-            .send()
+        io!(req.header(AUTHORIZATION, self.authorization()).send())
             .map_err(|e| e.without_url().to_string())?
             .error_for_status()
             .map_err(|e| e.without_url().to_string())?;
         Ok(())
     }
-    pub fn watched(&self, item: &Item) -> Result<()> {
+    pub async fn watched(&self, item: &Item) -> Result<()> {
         let path = format!("Users/{}/PlayedItems/{}", self.user, item.id);
         let req = if item.user_data.played {
             self.http.delete(self.url(&path)?)
         } else {
             self.http.post(self.url(&path)?)
         };
-        req.header(AUTHORIZATION, self.authorization())
-            .send()
+        io!(req.header(AUTHORIZATION, self.authorization()).send())
             .map_err(|e| e.without_url().to_string())?
             .error_for_status()
             .map_err(|e| e.without_url().to_string())?;

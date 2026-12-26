@@ -5,6 +5,10 @@ edition = "2021"
 rust-version = "1.88"
 description = "Trackpad-first native fullscreen Jellyfin client"
 
+[dependencies]
+web-time = "1"
+resvg = { version = "0.45", default-features = false }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
@@ -14,15 +18,16 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 libloading = "0.8"
 crossbeam-channel = "0.5"
 url = "2"
-resvg = { version = "0.45", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlVideoElement", "HtmlMediaElement", "Storage", "Location"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlVideoElement", "HtmlMediaElement", "Storage", "Location", "CanvasRenderingContext2d", "ImageData", "MediaError", "MouseEvent", "PointerEvent"] }
 url = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 

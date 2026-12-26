@@ -26,7 +26,6 @@ pub struct Adapter {
     wheel_idle: f32,
     wheel_active: bool,
     wheel_axis: Option<bool>,
-    swipe_x: f32,
     swipe_latched: bool,
     swipe_velocity: f32,
 }
@@ -38,14 +37,13 @@ impl Default for Adapter {
             wheel_idle: 1.,
             wheel_active: false,
             wheel_axis: None,
-            swipe_x: 0.,
             swipe_latched: false,
             swipe_velocity: 0.,
         }
     }
 }
 impl Adapter {
-    pub fn read(&mut self, ctx: &egui::Context, dt: f32, _overlay: bool) -> Gestures {
+    pub fn read(&mut self, ctx: &egui::Context, dt: f32) -> Gestures {
         let (zoom, menu, back, motion, wheel) = ctx.input(|i| {
             let zoom = i.zoom_delta();
             (
@@ -99,7 +97,6 @@ impl Adapter {
                 let horizontal = *self.wheel_axis.get_or_insert(wheel.x.abs() > wheel.y.abs());
                 if horizontal {
                     swipe_delta = wheel.x / 180.;
-                    self.swipe_x = (self.swipe_x + wheel.x).clamp(0., 180.);
                     let weight = 1. - (-dt.max(0.001) / 0.035).exp();
                     self.swipe_velocity +=
                         (swipe_delta / dt.max(0.008) - self.swipe_velocity) * weight;
@@ -124,7 +121,6 @@ impl Adapter {
             }
             if !scroll_phase.known && self.wheel_idle > 0.22 {
                 self.wheel_axis = None;
-                self.swipe_x = 0.;
                 self.swipe_velocity = 0.;
                 self.swipe_latched = false;
             }
@@ -137,7 +133,6 @@ impl Adapter {
             self.wheel_active = false;
             self.wheel_axis = None;
             self.swipe_latched = false;
-            self.swipe_x = 0.;
         }
         let was = self.moving;
         if pan.length_sq() > 0.01 || (zoom - 1.).abs() > 0.001 {
@@ -335,6 +330,7 @@ mod native {
         result
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 pub fn install_native_phases() {
     #[cfg(target_os = "macos")]
     native::install();

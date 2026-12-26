@@ -120,6 +120,7 @@ dependencies = [
  "crossbeam-channel",
  "eframe",
  "image",
+ "js-sys",
  "libloading",
  "reqwest",
  "resvg",
@@ -129,6 +130,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]

@@ -1,0 +1,1328 @@
+use super::{paint::label_with_glow_mode, *};
+
+impl App {
+    pub(super) fn constellation(&self, p: &Painter, r: Rect, scale: f32) {
+        p.rect_filled(r, 0., Color32::BLACK);
+        let mut points = Vec::new();
+        for n in 0..76 {
+            let n = n as f32;
+            let x = (n * 0.6180339).fract() + 0.017 * (self.clock * 0.21 + n).sin();
+            let y = (n * 0.41421356).fract() + 0.022 * (self.clock * 0.14 + n * 1.7).cos();
+            points.push(r.min + vec2(x * r.width(), y * r.height()));
+        }
+        let limit = r.height() * 0.22;
+        for i in 0..points.len() {
+            for j in i + 1..points.len() {
+                let d = points[i].distance(points[j]);
+                if d < limit {
+                    p.line_segment(
+                        [points[i], points[j]],
+                        Stroke::new(scale, white(0.14 * (1. - d / limit))),
+                    );
+                }
+            }
+            p.circle_filled(points[i], 1.7 * scale, white(0.28));
+        }
+        gradient(p, r, black(0.30), black(0.), true);
+    }
+    pub(super) fn paint_live_background(
+        &self,
+        p: &Painter,
+        viewport: Rect,
+        page: Page,
+        scale: f32,
+        opacity: f32,
+    ) {
+        if has_constellation(page) {
+            let rect = scene_scale(viewport, scale) * viewport;
+            let mut background = p.clone();
+            background.set_opacity(opacity);
+            self.constellation(
+                &background.with_clip_rect(rect.intersect(viewport)),
+                rect,
+                scale,
+            );
+        }
+    }
+    pub(super) fn menu_with_slide(
+        &mut self,
+        _ui: &mut Ui,
+        p: &Painter,
+        r: Rect,
+        s: f32,
+        t: f32,
+    ) -> Action {
+        let a = Action::None;
+        let mut labels: Vec<String> = self
+            .libraries
+            .iter()
+            .map(|x| x.name.to_lowercase())
+            .collect();
+        labels.push("settings".into());
+        let step = MENU_ROW_HEIGHT * s;
+        for (i, text) in labels.iter().enumerate() {
+            let y = r.center().y + (i as f32 - self.menu_scroll.value) * step;
+            let rr = Rect::from_min_size(
+                pos2(r.left() + (65. - 38. * t) * s, y - step * 0.5),
+                vec2(r.width() * 0.55, step),
+            );
+            if !rr.intersects(r) {
+                continue;
+            }
+            let slide = t;
+            let clip = r;
+            label(
+                &p.with_clip_rect(clip),
+                rr.left_center(),
+                text,
+                MENU_FONT_SIZE * s,
+                (1. - 0.65 * slide) * if self.menu_index == i { 1. } else { 0.78 },
+                self.menu_index == i
+                    && self.page == Page::Menu
+                    && !self.quit_open
+                    && self.quit_slide.value < 0.001,
+            );
+        }
+        a
+    }
+    pub(super) fn poster(&mut self, p: &Painter, r: Rect, item: &Item, alpha: f32) {
+        if let Some(t) = self.image(item, "Primary") {
+            tex_cover(p, r, &t, alpha);
+        } else {
+            // Original, non-art placeholder; actual posters are loaded from Jellyfin.
+            let seed = item
+                .id
+                .bytes()
+                .fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+            let color = Color32::from_rgb(
+                28 + (seed % 38) as u8,
+                29 + ((seed >> 8) % 30) as u8,
+                40 + ((seed >> 16) % 31) as u8,
+            );
+            p.rect_filled(r, 1., color.gamma_multiply(alpha));
+            gradient(p, r, black(0.), black(0.75), false);
+            let clipped = p.with_clip_rect(r.shrink(5.));
+            let g = clipped.layout(
+                item.name.clone(),
+                FontId::proportional((r.width() * 0.12).clamp(8., 22.)),
+                white(alpha),
+                r.width() - 12.,
+            );
+            clipped.galley(
+                r.left_bottom() - vec2(-6., g.size().y + 8.),
+                g,
+                white(alpha),
+            );
+        }
+    }
+    fn detail_layout(
+        &self,
+        p: &Painter,
+        r: Rect,
+        s: f32,
+        item: &Item,
+    ) -> (Vec2, f32, f32, Vec<String>) {
+        let labels: Vec<String> = if item.container() {
+            vec![
+                if item.kind == "Series" {
+                    if self
+                        .current_episode()
+                        .is_some_and(|e| e.user_data.playback_position_ticks > 0)
+                    {
+                        "continue watching".into()
+                    } else {
+                        "start watching".into()
+                    }
+                } else {
+                    "browse items".into()
+                },
+                if item.kind == "Series" {
+                    "play episode from beginning".into()
+                } else {
+                    "browse collection".into()
+                },
+                if item.user_data.is_favorite {
+                    "remove from favorites".into()
+                } else {
+                    "add to favorites".into()
+                },
+                "more info".into(),
+                if item.user_data.played {
+                    "mark unwatched".into()
+                } else {
+                    "mark watched".into()
+                },
+            ]
+        } else {
+            vec![
+                (if item.user_data.playback_position_ticks > 0 {
+                    "continue watching"
+                } else {
+                    "play"
+                })
+                .into(),
+                "play from beginning".into(),
+                if item.user_data.is_favorite {
+                    "remove from favorites".into()
+                } else {
+                    "add to favorites".into()
+                },
+                "more info".into(),
+                if item.user_data.played {
+                    "mark unwatched".into()
+                } else {
+                    "mark watched".into()
+                },
+            ]
+        };
+        let z = self.zoom.value.clamp(0.85, 1.25);
+        let poster = vec2(203., 301.) * s * z;
+        let font = s.min(poster.y / 340.);
+        let measure = |text: &str, size: f32| {
+            p.layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::WHITE)
+                .size()
+                .x
+        };
+        let menu_width = labels
+            .iter()
+            .enumerate()
+            .map(|(i, text)| measure(text, 23. * font) + if i == 0 { 32. * font } else { 0. })
+            .fold(0., f32::max);
+        let desired = measure(&item.name, 44. * font)
+            .max(menu_width)
+            .max(measure(&item.metadata(), 20. * font));
+        let available = (r.width() - poster.x - 72. * s)
+            .min(480. * s)
+            .min(r.width() * 0.60)
+            .max(1.);
+        let width = desired.min(available).max(menu_width.min(available));
+        (poster, width, font, labels)
+    }
+    fn detail_shift(&self, p: &Painter, r: Rect, s: f32) -> f32 {
+        self.selected.as_ref().map_or(0., |item| {
+            let (_, width, _, _) = self.detail_layout(p, r, s, item);
+            -(width + 24. * s) * 0.5 * self.detail.value.clamp(0., 1.)
+        })
+    }
+    pub(super) fn grid(&mut self, _ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+        p.rect_filled(r, 0., Color32::BLACK);
+        let n = self.visible.len();
+        let transition = ((self.clock - self.filter_started) / 0.35).clamp(0., 1.);
+        let blend = transition * transition * (3. - 2. * transition);
+        if n == 0 && transition >= 1. {
+            self.filter_cards.clear();
+            centered(
+                p,
+                r,
+                if self.busy {
+                    "loading library…"
+                } else {
+                    "nothing to show"
+                },
+                28. * s,
+                white(0.7),
+            );
+            return Action::None;
+        }
+        let z = self.zoom.value.clamp(0.32, 1.8);
+        let pitch = vec2(142. * s, 210. * s) * z;
+        let tile = pitch - vec2(7., 7.) * s * z;
+        let center = r.center() + vec2(self.detail_shift(p, r, s), 0.);
+        let cx = self.x.value;
+        let cy = self.y.value;
+        let nx = (r.width() / pitch.x * 0.5).ceil() as i32 + 3;
+        let ny = (r.height() / pitch.y * 0.5).ceil() as i32 + 2;
+        let mut cards = Vec::new();
+        if n > 0 {
+            for y in cy.round() as i32 - ny..=cy.round() as i32 + ny {
+                for x in cx.round() as i32 - nx..=cx.round() as i32 + nx {
+                    let dist = vec2(x as f32 - cx, y as f32 - cy).length();
+                    let lift = (-dist * dist * 2.7).exp() * ((z - 0.32) / 0.68).clamp(0., 1.);
+                    let pos = center + vec2((x as f32 - cx) * pitch.x, (y as f32 - cy) * pitch.y);
+                    let rr = Rect::from_center_size(pos, tile * (1. + lift * 0.48));
+                    if rr.intersects(r) {
+                        cards.push((dist, rr, x, y, lift, motion::index(x, y, n)));
+                    }
+                }
+            }
+        }
+        cards.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, _, _, _, _, index) in &cards {
+            let item = self.items[self.visible[*index]].clone();
+            let _ = self.image(&item, "Primary");
+        }
+        cards.reverse();
+        let action = Action::None;
+        let mut rendered = Vec::new();
+        let mut previous = if transition < 1. {
+            self.filter_from_cards.clone()
+        } else {
+            Vec::new()
+        };
+        for (_, mut rr, x, y, lift, index) in cards {
+            if (self.detail.value > 0.001 || self.page == Page::Detail)
+                && self.selected.is_some()
+                && x == cx.round() as i32
+                && y == cy.round() as i32
+            {
+                continue;
+            }
+            let item = self.items[self.visible[index]].clone();
+            let mut opacity = 1.;
+            if transition < 1. {
+                let nearest = previous
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (old, _, _))| old.id == item.id)
+                    .min_by(|(_, a), (_, b)| {
+                        a.1.center()
+                            .distance_sq(rr.center())
+                            .total_cmp(&b.1.center().distance_sq(rr.center()))
+                    })
+                    .map(|(i, _)| i);
+                if let Some(i) = nearest {
+                    let (_, old, alpha) = previous.swap_remove(i);
+                    rr = Rect::from_min_max(
+                        old.min.lerp(rr.min, blend),
+                        old.max.lerp(rr.max, blend),
+                    );
+                    opacity = alpha + (1. - alpha) * blend;
+                } else {
+                    opacity = blend;
+                }
+            }
+            rendered.push((item.clone(), rr, opacity));
+            if lift > 0.1 {
+                let shadow = epaint::Shadow {
+                    offset: [0, (5. * s * lift).round().clamp(0., 127.) as i8],
+                    blur: (24. * s * lift).round().clamp(1., 255.) as u8,
+                    spread: 0,
+                    color: black(0.75 * lift * opacity),
+                };
+                p.add(shadow.as_shape(rr, 0.));
+            }
+            self.poster(
+                p,
+                rr,
+                &item,
+                (0.65 + 0.35 * lift) * (1. - self.detail.value * 0.35) * opacity,
+            );
+        }
+        for (item, rect, alpha) in previous {
+            let alpha = alpha * (1. - blend);
+            self.poster(p, rect, &item, alpha * 0.65);
+            rendered.push((item, rect, alpha));
+        }
+        self.filter_cards = rendered;
+        if transition >= 1. {
+            self.filter_from_cards.clear();
+        }
+        if self.detail.value > 0.001 || self.page == Page::Detail {
+            p.rect_filled(r, 0., black(self.detail.value * 0.48));
+        }
+        action
+    }
+    pub(super) fn detail_panel(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+        let Some(item) = self.selected.clone() else {
+            return Action::None;
+        };
+        // Warm the more-info artwork only once the detail panel is open.
+        if self.page == Page::Detail && self.pending.len() < 12 {
+            let _ = self.image(&item, "Backdrop");
+            let _ = self.image(&item, "Logo");
+            if item.kind == "Series" {
+                if let Some(episode) = self.current_episode() {
+                    let kind = if episode.backdrop_image_tags.is_empty() {
+                        "Preview"
+                    } else {
+                        "Backdrop"
+                    };
+                    let _ = self.image(&episode, kind);
+                }
+            }
+        }
+        let t = self.detail.value.clamp(0., 1.);
+        if let Some(tex) = self.player.as_ref().and_then(|p| p.texture.clone()) {
+            if self.page == Page::Detail && self.trailer.value > 0.015 {
+                tex_cover(p, r, &tex, self.trailer.value);
+                p.rect_filled(r, 0., black(self.trailer.value * 0.25));
+            }
+        }
+        let z = self.zoom.value.clamp(0.32, 1.8);
+        let tile = vec2(135., 203.) * s * z;
+        let dx = self.x.value.round() - self.x.value;
+        let dy = self.y.value.round() - self.y.value;
+        let lift = (-(dx * dx + dy * dy) * 2.7).exp() * ((z - 0.32) / 0.68).clamp(0., 1.);
+        let origin = r.center() + vec2(dx * 142., dy * 210.) * s * z;
+        let (final_size, width, font, labels) = self.detail_layout(p, r, s, &item);
+        let destination = r.center() - vec2((width + 24. * s) * 0.5, 0.);
+        let size = tile * (1. + lift * 0.48);
+        let card = Rect::from_center_size(
+            origin + (destination - origin) * t,
+            size + (final_size - size) * t,
+        );
+        let panel = Rect::from_min_size(
+            card.right_top() + vec2(24. * s, 0.),
+            vec2(width, card.height()),
+        );
+        let backdrop = Rect::from_min_max(
+            card.left_top(),
+            pos2(panel.right() + 24. * s, card.bottom()),
+        );
+        gradient(p, backdrop, black(0.92 * t), black(0.), true);
+        self.poster(p, card, &item, 1.);
+        let clip = p.with_clip_rect(panel.intersect(r));
+        let poster_painter = p;
+        let p = &clip;
+        // Keep glyph metrics fixed while the poster and panel animate.
+        let s = font;
+        let galley = clip.layout_no_wrap(
+            item.name.replace(['\n', '\r'], " "),
+            FontId::proportional(44. * s),
+            Color32::WHITE,
+        );
+        let title_height = galley.size().y;
+        let padding = 12. * s;
+        let title_rect = Rect::from_min_size(
+            panel.min + vec2(0., padding),
+            vec2(panel.width(), title_height),
+        );
+        let overflow = (galley.size().x - title_rect.width()).max(0.);
+        let travel = overflow / (65. * s).max(1.);
+        let pause = 1.4;
+        let elapsed = (self.clock - self.title_marquee_started - 0.35).max(0.);
+        let phase = elapsed % (2. * (pause + travel));
+        let offset = if phase < pause {
+            0.
+        } else if phase < pause + travel {
+            (phase - pause) / travel.max(0.001) * overflow
+        } else if phase < 2. * pause + travel {
+            overflow
+        } else {
+            (1. - (phase - 2. * pause - travel) / travel.max(0.001)) * overflow
+        }
+        .clamp(0., overflow);
+        let title_painter = clip.with_clip_rect(title_rect.intersect(clip.clip_rect()));
+        let fade = (28. * s).min(title_rect.width() * 0.25).max(1.);
+        let left_strength = (offset / fade).clamp(0., 1.);
+        let right_strength = ((overflow - offset) / fade).clamp(0., 1.);
+        // Use the text renderer: galley row meshes contain font-atlas texel UVs,
+        // not the normalized UVs expected by ordinary Shape::mesh rendering.
+        let title_pos = title_rect.min - vec2(offset, 0.);
+        let left_edge = title_rect.left() + if left_strength > 0. { fade } else { 0. };
+        let right_edge = title_rect.right() - if right_strength > 0. { fade } else { 0. };
+        let draw_strip = |x0: f32, x1: f32, alpha: f32| {
+            if x1 <= x0 {
+                return;
+            }
+            let strip =
+                Rect::from_min_max(pos2(x0, title_rect.top()), pos2(x1, title_rect.bottom()));
+            let clipped = title_painter.with_clip_rect(strip.intersect(title_painter.clip_rect()));
+            clipped.galley_with_override_text_color(title_pos, galley.clone(), white(t * alpha));
+        };
+        draw_strip(left_edge, right_edge, 1.);
+        // Only the narrow overflowing edges need additional clipped text draws.
+        const FADE_STEPS: usize = 12;
+        for (start, end, strength, reverse) in [
+            (title_rect.left(), left_edge, left_strength, false),
+            (right_edge, title_rect.right(), right_strength, true),
+        ] {
+            if strength <= 0. {
+                continue;
+            }
+            for i in 0..FADE_STEPS {
+                let a = i as f32 / FADE_STEPS as f32;
+                let b = (i + 1) as f32 / FADE_STEPS as f32;
+                let mid = (a + b) * 0.5;
+                let ramp = if reverse { 1. - mid } else { mid };
+                draw_strip(
+                    start + (end - start) * a,
+                    start + (end - start) * b,
+                    1. - strength * (1. - ramp),
+                );
+            }
+        }
+        label(
+            p,
+            panel.min + vec2(0., padding + title_height + 13. * s),
+            &item.metadata(),
+            20. * s,
+            t * 0.75,
+            false,
+        );
+        // The text panel starts exactly at the label origin. Give the action
+        // halos room outside that edge without relaxing the title marquee clip.
+        let action_clip = poster_painter.with_clip_rect(panel.expand(12.).intersect(r));
+        let menu_top = padding + title_height + 40. * s;
+        let step = ((card.height() - menu_top - padding) / labels.len() as f32)
+            .min(32. * s)
+            .max(1.);
+        let mut a = Action::None;
+        for (i, label_text) in labels.iter().enumerate() {
+            let rr = Rect::from_min_size(
+                panel.min + vec2(0., menu_top + i as f32 * step),
+                vec2(panel.width(), step),
+            );
+            let reserve = if i == 0 { 32. * s } else { 0. };
+            let measured = p
+                .layout_no_wrap(
+                    label_text.clone(),
+                    FontId::proportional(23. * s),
+                    Color32::WHITE,
+                )
+                .size()
+                .x;
+            let label_size = 23. * s * ((rr.width() - reserve).max(1.) / measured.max(1.)).min(1.);
+            if row(
+                ui,
+                &action_clip,
+                rr,
+                label_text,
+                label_size,
+                self.detail_index == i,
+                ("detail", i),
+                t,
+            ) {
+                a = Action::Detail(i);
+            }
+            if i == 0 && (!item.container() || item.kind == "Series") {
+                let resume = if item.kind == "Series" {
+                    self.current_episode()
+                } else {
+                    Some(item.clone())
+                };
+                if let Some(resume) = resume {
+                    let x = (rr.left()
+                        + p.layout_no_wrap(
+                            label_text.clone(),
+                            FontId::proportional(label_size),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                        + 17. * s)
+                        .min(rr.right() - 10. * s);
+                    resume_ring(p, pos2(x, rr.center().y), 9. * s, &resume, t);
+                }
+            }
+        }
+        if item.user_data.playback_position_ticks > 0 {
+            let fraction = item.user_data.playback_position_ticks as f32
+                / item.run_time_ticks.unwrap_or(1).max(1) as f32;
+            let rr = Rect::from_min_size(
+                card.left_bottom() + vec2(0., -5. * s),
+                vec2(card.width() * fraction.clamp(0., 1.), 5. * s),
+            );
+            poster_painter.rect_filled(rr, 0., Color32::from_rgb(214, 74, 63));
+        }
+        a
+    }
+}
+
+fn search_field_outline(p: &Painter, rr: Rect, s: f32, t: f32, focused: bool) {
+    let radius = (22. * s).round().clamp(0., 255.) as u8;
+    if focused {
+        // Nested rounded strokes approximate a soft halo without a texture allocation.
+        for i in (1..=6).rev() {
+            let spread = i as f32 * s;
+            p.rect_stroke(
+                rr.expand(spread),
+                radius.saturating_add(spread.round() as u8),
+                Stroke::new(2. * s, white(t * 0.045 * (7 - i) as f32 / 6.)),
+                StrokeKind::Middle,
+            );
+        }
+    }
+    p.rect_stroke(
+        rr,
+        radius,
+        Stroke::new(1.0_f32, white(if focused { t } else { 0.65 * t })),
+        StrokeKind::Inside,
+    );
+}
+
+impl App {
+    pub(super) fn login_ui(&self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+        let x = r.left() + r.width() * 0.12;
+        let y = r.top() + r.height() * 0.09;
+        label_with_glow_mode(
+            p,
+            pos2(x, y),
+            "aster",
+            52. * s,
+            1.,
+            true,
+            Id::new("login-brand-glow"),
+            false,
+        );
+        label(
+            p,
+            pos2(x, y + 54. * s),
+            "connect to Jellyfin",
+            22. * s,
+            0.65,
+            false,
+        );
+        let w = (r.width() * 0.76).min(760. * s);
+        let mut a = Action::None;
+        let masked_password = "•".repeat(self.password.chars().count());
+        let fields = [
+            #[cfg(not(target_arch = "wasm32"))]
+            (Field::Server, "server", self.server.as_str()),
+            (Field::Username, "username", self.username.as_str()),
+            (Field::Password, "password", masked_password.as_str()),
+        ];
+        let count = fields.len();
+        for (i, (field, hint, value)) in fields.into_iter().enumerate() {
+            let rr =
+                Rect::from_min_size(pos2(x, y + 90. * s + i as f32 * 57. * s), vec2(w, 45. * s));
+            let response = hit(ui, rr, ("login-field", i));
+            let editing = self.keyboard && self.field == field;
+            search_field_outline(p, rr, s, 1., response.hovered() || editing);
+            let clip = p.with_clip_rect(rr.shrink(8.));
+            let origin = rr.left_center() + vec2(18. * s, 0.);
+            if value.is_empty() {
+                let hint_offset = if editing { 4. * s } else { 0. };
+                input_text(
+                    &clip,
+                    origin + vec2(hint_offset, 0.),
+                    hint,
+                    22. * s,
+                    0.6,
+                    None,
+                );
+            }
+            input_text(
+                &clip,
+                origin,
+                value,
+                22. * s,
+                1.,
+                editing.then_some(self.caret),
+            );
+            if response.clicked() {
+                a = Action::Field(field);
+            }
+        }
+        let login = Rect::from_min_size(
+            pos2(x, y + (90. + count as f32 * 57.) * s),
+            vec2(230. * s, MENU_ROW_HEIGHT * s),
+        );
+        if row(
+            ui,
+            p,
+            login,
+            if self.busy { "logging in…" } else { "login" },
+            MENU_FONT_SIZE * s,
+            false,
+            "login",
+            1.,
+        ) && !self.busy
+        {
+            a = Action::Login;
+        }
+        a
+    }
+    pub(super) fn filter_ui(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+        let t = self.sheet.value.clamp(0., 1.);
+        let y = r.top() + (1. - t) * r.height();
+        p.rect_filled(r, 0., black(0.72 * t));
+        let mut a = Action::None;
+        for (i, (f, name)) in [
+            (Filter::Search, "search"),
+            (Filter::Genres, "genres"),
+            (Filter::Lists, "my lists"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rr = Rect::from_min_size(
+                pos2(r.left() + 34. * s + i as f32 * 177. * s, y + 16. * s),
+                vec2(168. * s, 57. * s),
+            );
+            let response = hit(ui, rr, ("tab", i));
+            let selected = self.filter == f;
+            label_with_glow_mode(
+                p,
+                rr.left_center(),
+                name,
+                36. * s,
+                t * if selected || response.hovered() {
+                    1.
+                } else {
+                    0.78
+                },
+                selected || response.hovered(),
+                ui.id().with(("tab", i)).with("row-glow"),
+                !selected,
+            );
+            if response.clicked() {
+                a = Action::FilterTab(f);
+            }
+        }
+        let mut top = y + 92. * s;
+        if !self.query.is_empty() || self.genre.is_some() || self.favorite_only {
+            let rr = Rect::from_min_size(
+                pos2(r.left() + 38. * s, top),
+                vec2(r.width() - 76. * s, 35. * s),
+            );
+            if row(
+                ui,
+                p,
+                rr,
+                "clear filters",
+                24. * s,
+                false,
+                "clear-filters",
+                t,
+            ) {
+                a = Action::All;
+            }
+            top += 40. * s;
+        }
+        if self.filter == Filter::Search {
+            let rr = Rect::from_min_size(
+                pos2(r.left() + 35. * s, top),
+                vec2(r.width() - 70. * s, 45. * s),
+            );
+            let response = hit(ui, rr, "query");
+            let focused = response.hovered() || (self.keyboard && self.field == Field::Search);
+            search_field_outline(p, rr, s, t, focused);
+            let clip = p.with_clip_rect(rr.shrink(8.));
+            input_text(
+                &clip,
+                rr.left_center() + vec2(18. * s, 0.),
+                if self.query.is_empty() && !self.keyboard {
+                    "what do you want to watch?"
+                } else {
+                    &self.query
+                },
+                22. * s,
+                t,
+                (self.keyboard && self.field == Field::Search).then_some(self.caret),
+            );
+            if response.clicked() {
+                a = Action::Field(Field::Search);
+            }
+            top += 57. * s;
+        }
+        let bottom = r.bottom() - if self.keyboard { 280. * s } else { 20. * s };
+        let step = 31. * s;
+        let count = ((bottom - top + (1. - t) * r.height()) / step)
+            .floor()
+            .max(0.) as usize;
+        match self.filter {
+            Filter::Search => {
+                self.list_offset = self
+                    .list_offset
+                    .min(self.visible.len().saturating_sub(count.max(1)));
+                for (i, &j) in self
+                    .visible
+                    .iter()
+                    .enumerate()
+                    .skip(self.list_offset)
+                    .take(count)
+                {
+                    let rr = Rect::from_min_size(
+                        pos2(
+                            r.left() + 38. * s,
+                            top + (i - self.list_offset) as f32 * step,
+                        ),
+                        vec2(r.width() - 76. * s, step),
+                    );
+                    let clip = p.with_clip_rect(rr);
+                    if row(
+                        ui,
+                        &clip,
+                        rr,
+                        &self.items[j].name,
+                        22. * s,
+                        false,
+                        ("result", i),
+                        t,
+                    ) {
+                        a = Action::SearchResult(i);
+                    }
+                }
+                if self.visible.is_empty() {
+                    label(
+                        p,
+                        pos2(r.left() + 38. * s, top + 15. * s),
+                        "no matches",
+                        21. * s,
+                        0.7 * t,
+                        false,
+                    );
+                }
+            }
+            Filter::Genres => {
+                let mut genres = self
+                    .items
+                    .iter()
+                    .flat_map(|x| x.genres.iter().cloned())
+                    .collect::<Vec<_>>();
+                genres.sort();
+                genres.dedup();
+                self.list_offset = self
+                    .list_offset
+                    .min(genres.len().saturating_sub(count.max(1)));
+                for (i, g) in genres
+                    .into_iter()
+                    .enumerate()
+                    .skip(self.list_offset)
+                    .take(count)
+                {
+                    let rr = Rect::from_min_size(
+                        pos2(
+                            r.left() + 38. * s,
+                            top + (i - self.list_offset) as f32 * step,
+                        ),
+                        vec2(r.width() - 76. * s, step),
+                    );
+                    if row(ui, p, rr, &g, 23. * s, false, ("genre", i), t) {
+                        a = Action::Genre(g);
+                    }
+                }
+            }
+            Filter::Lists => {
+                let mut lists = vec![
+                    ("all titles".to_string(), Action::All),
+                    ("favorites".to_string(), Action::FavoriteFilter),
+                ];
+                lists.extend(
+                    self.playlists
+                        .iter()
+                        .cloned()
+                        .map(|x| (x.name.clone(), Action::OpenList(x))),
+                );
+                self.list_offset = self
+                    .list_offset
+                    .min(lists.len().saturating_sub(count.max(1)));
+                for (i, (name, act)) in lists
+                    .into_iter()
+                    .enumerate()
+                    .skip(self.list_offset)
+                    .take(count)
+                {
+                    let rr = Rect::from_min_size(
+                        pos2(
+                            r.left() + 38. * s,
+                            top + (i - self.list_offset) as f32 * step,
+                        ),
+                        vec2(r.width() - 76. * s, step),
+                    );
+                    if row(ui, p, rr, &name, 24. * s, false, ("list", i), t) {
+                        a = act;
+                    }
+                }
+            }
+        }
+        a
+    }
+    pub(super) fn overview_ui(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+        let Some(item) = self.selected.clone() else {
+            return Action::Back;
+        };
+        let t = self.overview.value.clamp(0., 1.);
+        let shifted = r.translate(vec2(r.width() * (1. - t), 0.));
+        let painter = p.with_clip_rect(p.clip_rect().intersect(r));
+        let p = &painter;
+        p.rect_filled(r, 0., black(t));
+        let focus = ui
+            .ctx()
+            .data(|d| d.get_temp::<GestureFocus>(GestureFocus::id()))
+            .and_then(|f| f.selected);
+        let mut candidate = None;
+        if self.browsing {
+            if let Some(season) = self.season {
+                candidate = self
+                    .episodes
+                    .iter()
+                    .filter(|e| e.parent_index_number == Some(season))
+                    .enumerate()
+                    .find(|(i, _)| focus == Some(ui.id().with(("episode", *i))))
+                    .map(|(_, e)| e.clone());
+            } else {
+                let mut numbers: Vec<_> = self
+                    .episodes
+                    .iter()
+                    .filter_map(|e| e.parent_index_number)
+                    .collect();
+                numbers.sort();
+                numbers.dedup();
+                if let Some(n) = numbers
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| focus == Some(ui.id().with(("episode", *i))))
+                    .map(|(_, n)| *n)
+                {
+                    candidate = self
+                        .seasons
+                        .iter()
+                        .find(|e| e.index_number == Some(n) && !e.backdrop_image_tags.is_empty())
+                        .cloned()
+                        .or_else(|| {
+                            self.episodes
+                                .iter()
+                                .find(|e| e.parent_index_number == Some(n))
+                                .cloned()
+                        });
+                }
+            }
+        } else if item.kind == "Series"
+            && (0..2).any(|i| focus == Some(ui.id().with(("overview", i))))
+        {
+            candidate = self.current_episode();
+        }
+        let desired = if let Some(ref target) = candidate {
+            if !target.backdrop_image_tags.is_empty() {
+                self.image(target, "Backdrop")
+            } else {
+                self.image(target, "Preview")
+            }
+        } else {
+            None
+        };
+        let desired = desired
+            .filter(|tex| {
+                let size = tex.size_vec2();
+                size.x >= 960. && size.y >= 540. && size.x / size.y >= 1.3
+            })
+            .or_else(|| self.image(&item, "Backdrop"));
+        if let Some(tex) = desired {
+            if self.preview.as_ref().map(|old| old.id()) != Some(tex.id()) {
+                self.preview_previous = self.preview.replace(tex);
+                self.preview_since = self.clock;
+            }
+        } else if self.preview.is_none() {
+            self.preview = self.image(&item, "Backdrop");
+        }
+        let blend = ((self.clock - self.preview_since) / 0.25).clamp(0., 1.);
+        if let Some(old) = &self.preview_previous {
+            tex_fit(p, shifted, old, 1.);
+        }
+        if let Some(tex) = &self.preview {
+            tex_fit(
+                p,
+                shifted,
+                tex,
+                if self.preview_previous.is_some() {
+                    blend
+                } else {
+                    1.
+                },
+            );
+        }
+        if blend >= 1. {
+            self.preview_previous = None;
+        }
+        gradient(
+            p,
+            Rect::from_min_max(
+                shifted.min,
+                shifted.min + vec2(r.width() * 0.85, r.height()),
+            ),
+            black(0.96),
+            black(0.),
+            true,
+        );
+        // The artwork enters from the right; the controls enter independently from the left.
+        let x = r.left() + 62. * s - r.width() * (1. - t);
+        let w = r.width() * 0.57;
+        let mut a = Action::None;
+        let start = if let Some(logo) = self.image(&item, "Logo") {
+            let aspect = logo.size_vec2().x / logo.size_vec2().y.max(1.);
+            let size = vec2((175. * s * aspect).min(w), 175. * s);
+            let actual = vec2(size.x, size.x / aspect);
+            let rr = Rect::from_min_size(pos2(x, r.top() + 85. * s), actual);
+            p.image(
+                logo.id(),
+                rr,
+                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                white(t),
+            );
+            rr.bottom() + 25. * s
+        } else {
+            let g = p.layout(
+                item.name.clone(),
+                FontId::proportional(46. * s),
+                white(t),
+                w,
+            );
+            let y = r.top() + 88. * s;
+            p.galley(pos2(x, y), g.clone(), white(t));
+            y + g.size().y + 28. * s
+        };
+        if self.browsing {
+            let mut entries: Vec<(String, Action)> = vec![];
+            if self.season.is_none() {
+                let mut seasons = self
+                    .episodes
+                    .iter()
+                    .filter_map(|e| e.parent_index_number)
+                    .collect::<Vec<_>>();
+                seasons.sort();
+                seasons.dedup();
+                for n in seasons {
+                    let name = self
+                        .seasons
+                        .iter()
+                        .find(|e| e.index_number == Some(n))
+                        .map(|e| e.name.clone())
+                        .unwrap_or_else(|| format!("season {n}"));
+                    entries.push((name, Action::Season(Some(n))));
+                }
+            }
+            // Keep the existing vertical focus order, but show season artwork beside
+            // each season name. Episode rows retain their compact layout.
+            if self.season.is_none() && !entries.is_empty() {
+                let available = (r.bottom() - start - 22. * s).max(0.);
+                let step = (126. * s).min(available);
+                if step < 32. * s {
+                    return a;
+                }
+                let count = (available / step).floor().max(1.) as usize;
+                self.list_offset = self.list_offset.min(entries.len().saturating_sub(count));
+                for (i, (name, act)) in entries
+                    .into_iter()
+                    .enumerate()
+                    .skip(self.list_offset)
+                    .take(count)
+                {
+                    let rr = Rect::from_min_size(
+                        pos2(x, start + (i - self.list_offset) as f32 * step),
+                        vec2(w, step),
+                    );
+                    let response = hit(ui, rr, ("episode", i));
+                    let cover_h = step - 12. * s;
+                    let cover = Rect::from_min_size(
+                        rr.min + vec2(0., 6. * s),
+                        vec2(cover_h * 2. / 3., cover_h),
+                    );
+                    let season_item = match &act {
+                        Action::Season(Some(n)) => self
+                            .seasons
+                            .iter()
+                            .find(|e| e.index_number == Some(*n))
+                            .cloned(),
+                        _ => None,
+                    };
+                    let art = season_item
+                        .as_ref()
+                        .and_then(|season| self.image(season, "Primary"));
+                    if let Some(texture) = art.or_else(|| self.image(&item, "Primary")) {
+                        tex_fit(p, cover, &texture, t);
+                    } else {
+                        p.rect_filled(cover, 0., white(t * 0.06));
+                    }
+                    let text_x = cover.right() + 16. * s;
+                    let clipped = p.with_clip_rect(Rect::from_min_max(
+                        pos2(text_x - 8. * s, rr.top()),
+                        rr.right_bottom(),
+                    ));
+                    label(
+                        &clipped,
+                        pos2(text_x, rr.center().y),
+                        &name,
+                        23. * s,
+                        t * if response.hovered() { 1. } else { 0.78 },
+                        response.hovered(),
+                    );
+                    if response.clicked() {
+                        a = act;
+                    }
+                }
+                return a;
+            }
+            if self.season.is_some() || entries.is_empty() {
+                for e in self
+                    .episodes
+                    .iter()
+                    .filter(|e| self.season.is_none_or(|s| e.parent_index_number == Some(s)))
+                {
+                    entries.push((
+                        format!("{:02}  {}", e.index_number.unwrap_or(0), e.name),
+                        Action::Play(e.clone(), true),
+                    ));
+                }
+            }
+            let step = 37. * s;
+            let count = ((r.bottom() - start - 22. * s) / step).floor().max(1.) as usize;
+            self.list_offset = self.list_offset.min(entries.len().saturating_sub(count));
+            for (i, (name, act)) in entries
+                .into_iter()
+                .enumerate()
+                .skip(self.list_offset)
+                .take(count)
+            {
+                let rr = Rect::from_min_size(
+                    pos2(x, start + (i - self.list_offset) as f32 * step),
+                    vec2(w, step),
+                );
+                if row(ui, p, rr, &name, 23. * s, false, ("episode", i), t) {
+                    a = act;
+                }
+            }
+            return a;
+        }
+        let desc = item
+            .overview
+            .as_deref()
+            .unwrap_or("No description available.");
+        let font = FontId::proportional(18. * s);
+        let color = white(t * 0.68);
+        let full = p.layout(desc.to_owned(), font.clone(), color, w);
+        let limit = if self.expanded {
+            (r.height() * 0.38).max(23. * s)
+        } else {
+            69. * s
+        };
+        let needs_toggle = full.size().y > 69. * s;
+        let mut height = full.size().y;
+        if needs_toggle {
+            let toggle = if self.expanded {
+                "read less"
+            } else {
+                "read more…"
+            };
+            let suffix = p.layout_no_wrap(toggle.to_owned(), font.clone(), color);
+            let gap = 12. * s;
+            // Find the longest word-boundary prefix with room for the inline action.
+            let mut ends: Vec<usize> = desc
+                .char_indices()
+                .filter_map(|(i, c)| c.is_whitespace().then_some(i))
+                .collect();
+            ends.push(desc.len());
+            let mut lo = 0;
+            let mut hi = ends.len();
+            let mut best = p.layout(String::new(), font.clone(), color, w);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                let prefix = desc[..ends[mid]].trim_end();
+                let candidate = p.layout(prefix.to_owned(), font.clone(), color, w);
+                if candidate.size().y <= limit {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            for &end in ends[..lo].iter().rev() {
+                let candidate = p.layout(desc[..end].trim_end().to_owned(), font.clone(), color, w);
+                let right = candidate.rows.last().map_or(0., |row| row.rect.right());
+                if right + gap + suffix.size().x <= w {
+                    best = candidate;
+                    break;
+                }
+            }
+            let last = best.rows.last().map(|row| row.rect);
+            let anchor = pos2(
+                x + last.map_or(0., |rr| rr.right() + gap),
+                start + last.map_or(suffix.size().y * 0.5, |rr| rr.center().y),
+            );
+            height = best.size().y.max(anchor.y - start + suffix.size().y * 0.5);
+            p.galley(pos2(x, start), best, color);
+            let rr = Rect::from_min_size(anchor - vec2(0., suffix.size().y * 0.5), suffix.size());
+            // Do not register an invisible or clipped action in the focus graph.
+            if t > 0.01 && (t < 0.999 || r.contains_rect(rr)) {
+                let response = hit(ui, rr, "read-more");
+                label(p, rr.left_center(), toggle, 18. * s, t, response.hovered());
+                p.line_segment(
+                    [
+                        pos2(rr.left(), rr.bottom() - 1. * s),
+                        pos2(rr.right(), rr.bottom() - 1. * s),
+                    ],
+                    Stroke::new(
+                        1.0_f32,
+                        white(t * if response.hovered() { 1. } else { 0.65 }),
+                    ),
+                );
+                if response.clicked() {
+                    a = Action::ReadMore;
+                }
+            }
+        } else {
+            p.galley(pos2(x, start), full, color);
+        }
+        let mut y = start + height + 15. * s;
+        let mut gx = x;
+        for genre in item.genres.iter().take(7) {
+            let g = p.layout_no_wrap(genre.clone(), FontId::proportional(15. * s), white(t));
+            let width = g.size().x + 23. * s;
+            if gx + width > x + w {
+                gx = x;
+                y += 32. * s;
+            }
+            let rr = Rect::from_min_size(pos2(gx, y), vec2(width, 26. * s));
+            p.rect_stroke(
+                rr,
+                13.,
+                Stroke::new(1.0_f32, white(0.6 * t)),
+                StrokeKind::Inside,
+            );
+            centered(p, rr, genre, 15. * s, white(t));
+            gx += width + 8. * s;
+        }
+        y += 47. * s;
+        let actions = if item.kind == "Series" {
+            let e = self.current_episode();
+            let suffix = e
+                .as_ref()
+                .map(|e| {
+                    format!(
+                        " (s{}e{} · {})",
+                        e.parent_index_number.unwrap_or(0),
+                        e.index_number.unwrap_or(0),
+                        e.name
+                    )
+                })
+                .unwrap_or_default();
+            vec![
+                (
+                    format!(
+                        "{}{suffix}",
+                        if e.as_ref()
+                            .is_some_and(|ep| ep.user_data.playback_position_ticks > 0)
+                        {
+                            "continue watching"
+                        } else {
+                            "start watching"
+                        }
+                    ),
+                    Action::Detail(0),
+                ),
+                (
+                    format!("play episode from beginning{suffix}"),
+                    Action::Detail(1),
+                ),
+                (
+                    format!(
+                        "browse {}",
+                        e.as_ref()
+                            .and_then(|ep| self
+                                .seasons
+                                .iter()
+                                .find(|season| season.index_number == ep.parent_index_number))
+                            .map(|season| season.name.clone())
+                            .unwrap_or_else(|| "current season".into())
+                    ),
+                    Action::Season(e.and_then(|e| e.parent_index_number)),
+                ),
+                ("browse all seasons".into(), Action::Season(None)),
+                (
+                    (if item.user_data.is_favorite {
+                        "remove from favorites"
+                    } else {
+                        "add to favorites"
+                    })
+                    .into(),
+                    Action::Detail(2),
+                ),
+            ]
+        } else {
+            vec![
+                (
+                    (if item.container() {
+                        "browse items"
+                    } else if item.user_data.playback_position_ticks > 0 {
+                        "continue watching"
+                    } else {
+                        "play"
+                    })
+                    .into(),
+                    Action::Detail(0),
+                ),
+                (
+                    (if item.container() {
+                        "browse collection"
+                    } else {
+                        "play from beginning"
+                    })
+                    .into(),
+                    Action::Detail(1),
+                ),
+                (
+                    (if item.user_data.is_favorite {
+                        "remove from favorites"
+                    } else {
+                        "add to favorites"
+                    })
+                    .into(),
+                    Action::Detail(2),
+                ),
+                (
+                    (if item.user_data.played {
+                        "mark unwatched"
+                    } else {
+                        "mark watched"
+                    })
+                    .into(),
+                    Action::Detail(4),
+                ),
+            ]
+        };
+        for (i, (name, act)) in actions.into_iter().enumerate() {
+            let rr = Rect::from_min_size(pos2(x, y + i as f32 * 34. * s), vec2(w, 34. * s));
+            let reserve = if i == 0 { 32. * s } else { 0. };
+            let measured = p
+                .layout_no_wrap(name.clone(), FontId::proportional(23. * s), Color32::WHITE)
+                .size()
+                .x;
+            let label_size = 23. * s * ((rr.width() - reserve).max(1.) / measured.max(1.)).min(1.);
+            if t >= 0.999 && !r.contains_rect(rr) {
+                continue;
+            }
+            if row(ui, p, rr, &name, label_size, false, ("overview", i), t) {
+                a = act;
+            }
+            if i == 0 && (!item.container() || item.kind == "Series") {
+                let resume = if item.kind == "Series" {
+                    self.current_episode()
+                } else {
+                    Some(item.clone())
+                };
+                if let Some(resume) = resume {
+                    let x = rr.left()
+                        + p.layout_no_wrap(
+                            name.clone(),
+                            FontId::proportional(label_size),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                        + 17. * s;
+                    resume_ring(p, pos2(x, rr.center().y), 9. * s, &resume, t);
+                }
+            }
+        }
+        a
+    }
+}
+
+pub(super) fn has_constellation(page: Page) -> bool {
+    matches!(page, Page::Login | Page::Menu | Page::Settings)
+}
+
+fn resume_ring(p: &Painter, center: Pos2, radius: f32, item: &Item, alpha: f32) {
+    let fraction = item
+        .run_time_ticks
+        .filter(|v| *v > 0 && item.user_data.playback_position_ticks > 0)
+        .map(|duration| item.user_data.playback_position_ticks as f32 / duration as f32)
+        .or_else(|| item.user_data.played_percentage.map(|v| v as f32 / 100.))
+        .unwrap_or(0.)
+        .clamp(0., 1.);
+    if fraction <= 0. {
+        return;
+    }
+    p.circle_stroke(center, radius, Stroke::new(1.5_f32, white(alpha * 0.35)));
+    let points = (0..=48)
+        .map(|i| {
+            let angle =
+                -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * fraction * i as f32 / 48.;
+            center + vec2(angle.cos(), angle.sin()) * radius
+        })
+        .collect::<Vec<_>>();
+    p.add(egui::Shape::line(
+        points,
+        Stroke::new(2.5_f32, white(alpha)),
+    ));
+}

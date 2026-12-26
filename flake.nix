@@ -44,7 +44,7 @@
 
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ];
+              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./assets ];
             };
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper ];
@@ -73,7 +73,7 @@
             version = "0.1.0";
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./index.html ./Trunk.toml ];
+              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./assets ./index.html ./Trunk.toml ];
             };
             cargoDeps = webPlatform.importCargoLock { lockFile = ./Cargo.lock; };
             nativeBuildInputs = [ webRust webPlatform.cargoSetupHook pkgs.wasm-bindgen-cli ];
@@ -87,6 +87,7 @@
               mkdir -p "$out"
               wasm-bindgen --target web --out-dir "$out" --out-name aster target/wasm32-unknown-unknown/release/aster-web.wasm
               substitute index.html "$out/index.html" \
+                --replace-fail '<link data-trunk rel="copy-file" href="url.txt" />' "" \
                 --replace-fail '<link data-trunk rel="rust" data-bin="aster-web" data-cargo-features="web">' '<script type="module">import init from "./aster.js"; await init();</script>'
               runHook postInstall
             '';
@@ -96,7 +97,7 @@
           };
           shell = pkgs.mkShell {
             inputsFrom = [ package ];
-            packages = [ pkgs.rustc pkgs.cargo pkgs.rustfmt pkgs.clippy pkgs.pkg-config ];
+            packages = [ pkgs.rustc pkgs.cargo pkgs.rustfmt pkgs.clippy pkgs.pkg-config pkgs.trunk ];
             # Configure dlopen for cargo run as well as the packaged executable.
             shellHook = ''
               export ASTER_MPV_LIBRARY="''${ASTER_MPV_LIBRARY:-${mpvLibrary}}"

@@ -327,7 +327,7 @@ impl Core {
         }
         None
     }
-    pub fn tracks(&self, subtitles: bool) -> Vec<(String, String, bool)> {
+    pub fn tracks(&self, subtitles: bool) -> Tracks {
         let kind = if subtitles { "sub" } else { "audio" };
         let current = self
             .string(if subtitles { "sid" } else { "aid" })
@@ -689,7 +689,7 @@ impl Player {
             languages: Default::default(),
         })
     }
-    pub fn tick(&mut self, _: &egui::Context, width: usize, height: usize) {
+    pub fn tick(&mut self, width: usize, height: usize) {
         self.dimensions
             .store(((width as u64) << 32) | height as u64, Ordering::Relaxed);
         if let Ok(s) = self.shared.try_lock() {
