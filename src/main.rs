@@ -24,6 +24,7 @@ fn main() -> eframe::Result<()> {
         opts,
         Box::new(|cc| {
             input::install_native_phases();
+            app::glow::init(cc);
             let mut app = App::new(&cc.egui_ctx);
             #[cfg(not(target_arch = "wasm32"))]
             match phone::Controller::start(&cc.egui_ctx) {

@@ -1,6 +1,7 @@
 mod browse;
 mod controls;
 mod frame;
+pub(crate) mod glow;
 mod keyboard;
 mod paint;
 mod playback;

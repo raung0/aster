@@ -35,6 +35,7 @@ fn main() {
                 canvas.clone(),
                 eframe::WebOptions::default(),
                 Box::new(move |cc| {
+                    app::glow::init(cc);
                     let mut app = app::App::new(&cc.egui_ctx);
                     app.pointer_lock = web_pointer::PointerLock::install(canvas, &cc.egui_ctx);
                     app.restore_session(&cc.egui_ctx);

@@ -182,7 +182,13 @@ fn paint_scene(
         if clip.is_positive() {
             let mut shape = entry.shape.clone();
             shape.transform(transform);
-            overlay.with_clip_rect(clip).add(shape);
+            let painter = overlay.with_clip_rect(clip);
+            if let Shape::Callback(callback) = &shape {
+                if glow::replay(&painter, callback) {
+                    continue;
+                }
+            }
+            painter.add(shape);
         }
     }
 }
@@ -202,6 +208,7 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        glow::prune(ctx);
         let now = Instant::now();
         let elapsed = (now - self.last).as_secs_f32();
         let dt = ctx.input(|input| input.stable_dt).min(0.1);
@@ -819,7 +826,6 @@ impl eframe::App for App {
                         .iter()
                         .map(|(_, texture)| texture.clone()),
                 );
-                paint::retain_glow_textures(ctx, &mut self.last_scene_textures);
                 if let Some(texture) = self
                     .player
                     .as_ref()

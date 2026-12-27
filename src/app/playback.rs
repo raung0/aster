@@ -321,49 +321,19 @@ pub(super) fn preload_player_icons(ctx: &Context) {
             96. / tree.size().height(),
         );
         resvg::render(&tree, transform, &mut pixmap.as_mut());
-        let mask = image::GrayImage::from_raw(
-            96,
-            96,
-            pixmap
-                .data()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|p| p[3])
-                .collect(),
-        )
-        .unwrap();
-        let mut padded = image::GrayImage::new(176, 176);
-        image::imageops::replace(&mut padded, &mask, 40, 40);
-        let spread = image::GrayImage::from_fn(176, 176, |x, y| {
-            let mut max = 0;
-            for sy in y.saturating_sub(8)..=(y + 8).min(175) {
-                for sx in x.saturating_sub(8)..=(x + 8).min(175) {
-                    max = max.max(padded.get_pixel(sx, sy).0[0]);
-                }
-            }
-            image::Luma([max])
-        });
-        let blurred = image::imageops::blur(&spread, 8.);
-        for (glow, mask) in [(false, mask), (true, blurred)] {
-            let pixels = mask
-                .pixels()
-                .map(|p| {
-                    Color32::from_white_alpha(if glow {
-                        (p.0[0] as f32 * 0.7).round() as u8
-                    } else {
-                        p.0[0]
-                    })
-                })
-                .collect();
-            let img = ColorImage {
-                size: [mask.width() as usize, mask.height() as usize],
-                pixels,
-            };
-            let texture =
-                ctx.load_texture(format!("lucide-{name}-{glow}"), img, TextureOptions::LINEAR);
-            ctx.data_mut(|d| d.insert_temp(Id::new(("lucide-player", name, glow)), texture));
-        }
+        let pixels = pixmap
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| Color32::from_white_alpha(pixel[3]))
+            .collect();
+        let image = ColorImage {
+            size: [96, 96],
+            pixels,
+        };
+        let texture = ctx.load_texture(format!("lucide-{name}"), image, TextureOptions::LINEAR);
+        ctx.data_mut(|data| data.insert_temp(Id::new(("lucide-player", name)), texture));
     }
     macro_rules! load {
         ($name:literal) => {
@@ -415,12 +385,13 @@ pub(super) fn preload_player_icons(ctx: &Context) {
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/></svg>"#,
     );
 }
-fn draw_player_icon(p: &Painter, center: Pos2, size: f32, name: &str, color: Color32, glow: bool) {
-    if let Some(texture) = p
-        .ctx()
-        .data(|d| d.get_temp::<TextureHandle>(Id::new(("lucide-player", name, glow))))
-    {
-        let size = if glow { size * 176. / 96. } else { size };
+fn player_icon_texture(p: &Painter, name: &str) -> Option<TextureHandle> {
+    p.ctx()
+        .data(|data| data.get_temp(Id::new(("lucide-player", name))))
+}
+
+pub(super) fn lucide_player_icon(p: &Painter, center: Pos2, size: f32, name: &str, color: Color32) {
+    if let Some(texture) = player_icon_texture(p, name) {
         p.image(
             texture.id(),
             Rect::from_center_size(center, Vec2::splat(size)),
@@ -428,9 +399,6 @@ fn draw_player_icon(p: &Painter, center: Pos2, size: f32, name: &str, color: Col
             color,
         );
     }
-}
-pub(super) fn lucide_player_icon(p: &Painter, center: Pos2, size: f32, name: &str, color: Color32) {
-    draw_player_icon(p, center, size, name, color, false);
 }
 
 fn paint_player_popup(p: &Painter, panel: Rect, s: f32) {
@@ -454,7 +422,14 @@ fn player_menu_rect(r: Rect, anchor: f32, width: f32, height: f32, s: f32) -> Re
     )
 }
 fn player_icon_glow(p: &Painter, center: Pos2, size: f32, name: &str, alpha: f32) {
-    draw_player_icon(p, center, size, name, white(alpha), true);
+    if let Some(texture) = player_icon_texture(p, name) {
+        glow::icon(
+            p,
+            Rect::from_center_size(center, Vec2::splat(size)),
+            &texture,
+            alpha,
+        );
+    }
 }
 
 impl App {
