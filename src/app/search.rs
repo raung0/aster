@@ -195,35 +195,25 @@ impl App {
         let bottom = (r.bottom() - 20. * s).min(self.keyboard_area(r, s).top() - 10. * s);
         let step = 31. * s;
         let count = ((bottom - top) / step).floor().max(0.) as usize;
+        let draw_row = |ui: &mut Ui, index, offset, text: &str, id, size, clipped| {
+            let rect = Rect::from_min_size(
+                pos2(r.left() + 38. * s, top + (index - offset) as f32 * step),
+                vec2(r.width() - 76. * s, step),
+            );
+            let painter = if clipped {
+                p.with_clip_rect(rect)
+            } else {
+                p.clone()
+            };
+            row(ui, &painter, rect, text, size * s, false, (id, index), t)
+        };
+        let window = |ui: &mut Ui, id, len, offset| menu_list_window(ui, id, len, count, offset);
         match self.filter {
             Filter::Search => {
-                self.list_offset =
-                    menu_list_window(ui, "result", self.visible.len(), count, self.list_offset);
-                for (i, &j) in self
-                    .visible
-                    .iter()
-                    .enumerate()
-                    .skip(self.list_offset)
-                    .take(count)
-                {
-                    let rr = Rect::from_min_size(
-                        pos2(
-                            r.left() + 38. * s,
-                            top + (i - self.list_offset) as f32 * step,
-                        ),
-                        vec2(r.width() - 76. * s, step),
-                    );
-                    let clip = p.with_clip_rect(rr);
-                    if row(
-                        ui,
-                        &clip,
-                        rr,
-                        &self.items[j].name,
-                        22. * s,
-                        false,
-                        ("result", i),
-                        t,
-                    ) {
+                self.list_offset = window(ui, "result", self.visible.len(), self.list_offset);
+                for i in self.list_offset..(self.list_offset + count).min(self.visible.len()) {
+                    let name = &self.items[self.visible[i]].name;
+                    if draw_row(ui, i, self.list_offset, name, "result", 22., true) {
                         a = Action::SearchResult(i);
                     }
                 }
@@ -242,58 +232,34 @@ impl App {
                 let mut genres = self
                     .items
                     .iter()
-                    .flat_map(|x| x.genres.iter().cloned())
+                    .flat_map(|item| &item.genres)
                     .collect::<Vec<_>>();
-                genres.sort();
+                genres.sort_unstable();
                 genres.dedup();
-                self.list_offset =
-                    menu_list_window(ui, "genre", genres.len(), count, self.list_offset);
-                for (i, g) in genres
+                self.list_offset = window(ui, "genre", genres.len(), self.list_offset);
+                for (i, genre) in genres
                     .into_iter()
                     .enumerate()
                     .skip(self.list_offset)
                     .take(count)
                 {
-                    let rr = Rect::from_min_size(
-                        pos2(
-                            r.left() + 38. * s,
-                            top + (i - self.list_offset) as f32 * step,
-                        ),
-                        vec2(r.width() - 76. * s, step),
-                    );
-                    if row(ui, p, rr, &g, 23. * s, false, ("genre", i), t) {
-                        a = Action::Genre(g);
+                    if draw_row(ui, i, self.list_offset, genre, "genre", 23., false) {
+                        a = Action::Genre(genre.clone());
                     }
                 }
             }
             Filter::Lists => {
-                let mut lists = vec![
-                    ("all titles".to_string(), Action::All),
-                    ("favorites".to_string(), Action::FavoriteFilter),
-                ];
-                lists.extend(
-                    self.playlists
-                        .iter()
-                        .cloned()
-                        .map(|x| (x.name.clone(), Action::OpenList(x))),
-                );
-                self.list_offset =
-                    menu_list_window(ui, "list", lists.len(), count, self.list_offset);
-                for (i, (name, act)) in lists
+                let labels = ["all titles", "favorites"]
                     .into_iter()
-                    .enumerate()
-                    .skip(self.list_offset)
-                    .take(count)
-                {
-                    let rr = Rect::from_min_size(
-                        pos2(
-                            r.left() + 38. * s,
-                            top + (i - self.list_offset) as f32 * step,
-                        ),
-                        vec2(r.width() - 76. * s, step),
-                    );
-                    if row(ui, p, rr, &name, 24. * s, false, ("list", i), t) {
-                        a = act;
+                    .chain(self.playlists.iter().map(|item| item.name.as_str()));
+                self.list_offset = window(ui, "list", self.playlists.len() + 2, self.list_offset);
+                for (i, name) in labels.enumerate().skip(self.list_offset).take(count) {
+                    if draw_row(ui, i, self.list_offset, name, "list", 24., false) {
+                        a = match i {
+                            0 => Action::All,
+                            1 => Action::FavoriteFilter,
+                            _ => Action::OpenList(self.playlists[i - 2].clone()),
+                        };
                     }
                 }
             }

@@ -132,7 +132,7 @@ impl App {
             Action::Menu(i) => {
                 self.menu_index = i;
                 if let Some(lib) = self.libraries.get(i).cloned() {
-                    self.request_items(ctx, Some(lib.id), String::new(), lib.name.to_lowercase());
+                    self.request_items(ctx, lib.id, lib.name.to_lowercase());
                 } else if let Some(page) = self.menu_submenu_at(i) {
                     self.page = page;
                     if page == Page::ContinueWatching {
@@ -163,26 +163,13 @@ impl App {
                 self.keyboard_state.visible = false;
                 self.focus(i);
             }
-            Action::Genre(g) => {
-                self.genre = Some(g);
-                self.query.clear();
-                self.favorite_only = false;
-                self.rebuild();
-                self.page = Page::Grid;
-            }
-            Action::OpenList(item) => {
-                self.open_library_child(ctx, item);
-            }
-            Action::FavoriteFilter => {
-                self.favorite_only = true;
-                self.genre = None;
-                self.query.clear();
-                self.rebuild();
-                self.page = Page::Grid;
-            }
-            Action::All => {
-                self.favorite_only = false;
-                self.genre = None;
+            Action::OpenList(item) => self.open_library_child(ctx, item),
+            Action::Genre(_) | Action::FavoriteFilter | Action::All => {
+                self.favorite_only = matches!(a, Action::FavoriteFilter);
+                self.genre = match a {
+                    Action::Genre(genre) => Some(genre),
+                    _ => None,
+                };
                 self.query.clear();
                 self.rebuild();
                 self.page = Page::Grid;

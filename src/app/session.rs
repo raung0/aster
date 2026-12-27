@@ -5,7 +5,7 @@ pub(super) enum Reply {
     #[cfg(target_arch = "wasm32")]
     ConfiguredServer(Option<String>),
     Login(JResult<(Jellyfin, Vec<Item>)>),
-    Items(u64, JResult<(Vec<Item>, Vec<usize>)>),
+    Items(u64, JResult<Vec<Item>>),
     WarmLibrary(u64, String, JResult<Vec<Item>>),
     Episodes(String, JResult<Vec<Item>>),
     Seasons(String, JResult<Vec<Item>>),
@@ -50,17 +50,7 @@ impl App {
         if let Some(saved) = jellyfin::SavedSession::load() {
             self.server = saved.server.clone();
             self.username = saved.username.clone();
-            self.busy = true;
-            self.job(ctx, async move {
-                Reply::Login(
-                    async {
-                        let api = Jellyfin::restore(saved)?;
-                        let libraries = api.libraries().await?;
-                        Ok((api, libraries))
-                    }
-                    .await,
-                )
-            });
+            self.resume_saved_session(ctx, saved);
         }
     }
 
@@ -69,6 +59,13 @@ impl App {
         self.busy = true;
         self.job(ctx, async {
             Reply::ConfiguredServer(platform::configured_server().await)
+        });
+    }
+
+    fn resume_saved_session(&mut self, ctx: &Context, saved: jellyfin::SavedSession) {
+        self.busy = true;
+        self.job(ctx, async move {
+            Reply::Login(load_libraries(Jellyfin::restore(saved)).await)
         });
     }
 
@@ -86,16 +83,10 @@ impl App {
         let u = self.username.clone();
         let p = self.password.clone();
         self.job(ctx, async move {
-            Reply::Login(
-                async {
-                    let api = Jellyfin::connect(&s, &u, &p).await?;
-                    let libraries = api.libraries().await?;
-                    Ok((api, libraries))
-                }
-                .await,
-            )
+            Reply::Login(load_libraries(Jellyfin::connect(&s, &u, &p).await).await)
         });
     }
+
     pub(super) fn replies(&mut self, ctx: &Context) {
         // Keep bursts of decoded artwork from monopolizing the UI frame.
         let started = Instant::now();
@@ -113,17 +104,7 @@ impl App {
                             if saved.server.trim_end_matches('/')
                                 == self.server.trim_end_matches('/')
                             {
-                                self.busy = true;
-                                self.job(ctx, async move {
-                                    Reply::Login(
-                                        async {
-                                            let api = Jellyfin::restore(saved)?;
-                                            let libraries = api.libraries().await?;
-                                            Ok((api, libraries))
-                                        }
-                                        .await,
-                                    )
-                                });
+                                self.resume_saved_session(ctx, saved);
                             }
                         }
                     } else {
@@ -174,11 +155,11 @@ impl App {
                 Reply::Items(id, r) if id == self.request => {
                     self.busy = false;
                     match r {
-                        Ok((items, visible)) => {
+                        Ok(items) => {
                             self.items = items;
                             if self.query.is_empty() && self.genre.is_none() && !self.favorite_only
                             {
-                                self.visible = visible;
+                                self.visible = (0..self.items.len()).collect();
                                 self.list_offset = 0;
                             } else {
                                 self.rebuild();
@@ -290,4 +271,10 @@ impl App {
         self.page = Page::Login;
         self.keyboard_state.visible = true;
     }
+}
+
+async fn load_libraries(api: JResult<Jellyfin>) -> JResult<(Jellyfin, Vec<Item>)> {
+    let api = api?;
+    let libraries = api.libraries().await?;
+    Ok((api, libraries))
 }

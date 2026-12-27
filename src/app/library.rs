@@ -25,7 +25,7 @@ impl App {
             name: self.library_name.clone(),
             key: self.grid_key.clone(),
         });
-        self.request_items(ctx, Some(item.id), String::new(), item.name);
+        self.request_items(ctx, item.id, item.name);
     }
 
     pub(super) fn remember_grid(&mut self) {
@@ -67,18 +67,12 @@ impl App {
             }
         }
     }
-    pub(super) fn request_items(
-        &mut self,
-        ctx: &Context,
-        parent: Option<String>,
-        types: String,
-        label: String,
-    ) {
+    pub(super) fn request_items(&mut self, ctx: &Context, parent: String, label: String) {
         if let Some(api) = self.session.clone() {
             if matches!(self.page, Page::Grid | Page::Detail | Page::Filter) {
                 self.remember_grid();
             }
-            self.grid_key = parent.clone();
+            self.grid_key = Some(parent.clone());
             self.request += 1;
             let id = self.request;
             self.busy = true;
@@ -95,21 +89,13 @@ impl App {
             self.favorite_only = false;
             self.x.set(0.);
             self.y.set(0.);
-            if let Some(items) = parent.as_ref().and_then(|key| self.warm_libraries.get(key)) {
+            if let Some(items) = self.warm_libraries.get(&parent) {
                 self.items = items.to_vec();
                 self.rebuild();
                 self.restore_grid();
             }
             self.job(ctx, async move {
-                Reply::Items(
-                    id,
-                    api.collection(parent.as_deref(), &types)
-                        .await
-                        .map(|items| {
-                            let visible = (0..items.len()).collect();
-                            (items, visible)
-                        }),
-                )
+                Reply::Items(id, api.collection(Some(&parent), "").await)
             });
         }
     }

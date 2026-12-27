@@ -473,11 +473,6 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 let viewport = ui.max_rect();
                 let progress = self.page_scale.value.clamp(0., 1.);
-                let scale = if self.page_forward {
-                    0.84 + 0.16 * progress
-                } else {
-                    1.16 - 0.16 * progress
-                };
                 // Layout at the final size; zoom the paint layer, not the fonts.
                 let r = viewport;
                 let s = (r.height() / 810.).min(r.width() / 1100.).max(0.35);
@@ -504,6 +499,12 @@ impl eframe::App for App {
                     f.targets.clear();
                     f.menu_list = None;
                 });
+                if matches!(
+                    self.page,
+                    Page::Grid | Page::Detail | Page::Overview | Page::Filter
+                ) {
+                    self.grid(&p, r, s);
+                }
                 let mut a = match self.page {
                     Page::Login => self.login_ui(ui, &p, r, s),
                     Page::Menu | Page::Settings | Page::ContinueWatching => {
@@ -521,26 +522,18 @@ impl eframe::App for App {
                             .map(|lib| width(&lib.name.to_lowercase()))
                             .chain(MENU_SUBMENUS.map(|(_, label)| width(label)))
                             .fold(0.0_f32, f32::max);
-                        let settings_width = [
-                            format!("server: {}", self.server),
-                            format!(
-                                "background trailers: {}",
-                                if self.autoplay_trailer { "on" } else { "off" }
-                            ),
-                            format!(
-                                "invert grid movement: {}",
-                                if self.invert_grid_pan { "on" } else { "off" }
-                            ),
-                            "preferred audio".into(),
-                            "preferred subtitles".into(),
-                            "toggle fullscreen".into(),
-                            "quit aster".into(),
-                            "sign out".into(),
-                        ]
-                        .iter()
-                        .map(|x| width(x))
-                        .fold(0.0_f32, f32::max)
-                        .min(r.width() * 0.55);
+                        let settings_width = self
+                            .settings_rows()
+                            .iter()
+                            .filter(|(_, action)| match action {
+                                Action::Developer => false,
+                                #[cfg(not(target_arch = "wasm32"))]
+                                Action::Controller => false,
+                                _ => true,
+                            })
+                            .map(|(text, _)| width(text))
+                            .fold(0.0_f32, f32::max)
+                            .min(r.width() * 0.55);
                         let l = self.language_slide.value.clamp(0., 1.);
                         let c = self.language_child_slide.value.clamp(0., 1.);
                         let gap = 24. * s;
@@ -724,19 +717,15 @@ impl eframe::App for App {
                         }
                     }
                     Page::Grid => {
-                        let base = self.grid(ui, &p, r, s);
                         if self.detail.value > 0.001 && self.selected.is_some() {
                             self.detail_panel(ui, &p, r, s);
                         }
                         if self.sheet.value > 0.001 {
                             self.filter_ui(ui, &p, r, s);
-                            Action::None
-                        } else {
-                            base
                         }
+                        Action::None
                     }
                     Page::Detail => {
-                        self.grid(ui, &p, r, s);
                         let action = self.detail_panel(ui, &p, r, s);
                         if self.overview.value > 0.001 {
                             self.overview_ui(ui, &p, r, s);
@@ -746,7 +735,6 @@ impl eframe::App for App {
                         }
                     }
                     Page::Overview => {
-                        self.grid(ui, &p, r, s);
                         // The detail panel is only a visual background here.
                         // Its hidden actions must not enter the overview focus graph.
                         let key = GestureFocus::id();
@@ -762,7 +750,6 @@ impl eframe::App for App {
                         self.overview_ui(ui, &p, r, s)
                     }
                     Page::Filter => {
-                        self.grid(ui, &p, r, s);
                         if self.sheet_drag || self.sheet.value < 0.98 {
                             ui.ctx().data_mut(|d| {
                                 let key = GestureFocus::id();
@@ -840,58 +827,31 @@ impl eframe::App for App {
                     centered(&p, rr, &self.status, 15. * s, white(0.95));
                 }
                 self.capture_scene(ctx, layer, scene_start);
+                let paint_snapshot = |app: &App, page, scene: &SceneSnapshot, scale, opacity| {
+                    app.paint_live_background(&p, viewport, page, scale, opacity);
+                    paint_scene(&p, viewport, &scene.shapes, scale, opacity);
+                };
                 if progress < 0.999 {
-                    if self.page_forward {
-                        ctx.transform_layer_shapes(layer, scene_scale(viewport, scale));
-                        self.paint_live_background(
-                            &p,
-                            viewport,
-                            self.scenes.outgoing_page,
-                            1. + 0.16 * progress,
-                            1. - progress,
-                        );
-                        paint_scene(
-                            &p,
-                            viewport,
-                            &self.scenes.outgoing.shapes,
-                            1. + 0.16 * progress,
-                            1. - progress,
-                        );
+                    let scale = if self.page_forward {
+                        0.84 + 0.16 * progress
                     } else {
-                        // Reverse the entry composition: parent on top, child underneath.
-                        ctx.transform_layer_shapes(
-                            layer,
-                            scene_scale(viewport, 1. + 0.16 * (1. - progress)),
-                        );
-                        // Draw the child opaque, then the parent with the original entry opacity.
-                        self.paint_live_background(
-                            &p,
-                            viewport,
-                            self.scenes.outgoing_page,
-                            1. - 0.16 * progress,
-                            1.,
-                        );
-                        paint_scene(
-                            &p,
-                            viewport,
-                            &self.scenes.outgoing.shapes,
-                            1. - 0.16 * progress,
-                            1.,
-                        );
-                        self.paint_live_background(
-                            &p,
-                            viewport,
-                            self.page,
-                            1. + 0.16 * (1. - progress),
-                            progress,
-                        );
-                        paint_scene(
-                            &p,
-                            viewport,
-                            &self.scenes.last.shapes,
-                            1. + 0.16 * (1. - progress),
-                            progress,
-                        );
+                        1. + 0.16 * (1. - progress)
+                    };
+                    ctx.transform_layer_shapes(layer, scene_scale(viewport, scale));
+                    let (outgoing_scale, opacity) = if self.page_forward {
+                        (1. + 0.16 * progress, 1. - progress)
+                    } else {
+                        (1. - 0.16 * progress, 1.)
+                    };
+                    paint_snapshot(
+                        self,
+                        self.scenes.outgoing_page,
+                        &self.scenes.outgoing,
+                        outgoing_scale,
+                        opacity,
+                    );
+                    if !self.page_forward {
+                        paint_snapshot(self, self.page, &self.scenes.last, scale, progress);
                     }
                 } else {
                     self.scenes.outgoing.clear();
@@ -921,20 +881,7 @@ impl eframe::App for App {
                                 layer,
                                 scene_scale(viewport, 1. - 0.16 * preview),
                             );
-                            self.paint_live_background(
-                                &p,
-                                viewport,
-                                *page,
-                                1. + 0.16 * (1. - preview),
-                                preview,
-                            );
-                            paint_scene(
-                                &p,
-                                viewport,
-                                &scene.shapes,
-                                1. + 0.16 * (1. - preview),
-                                preview,
-                            );
+                            paint_snapshot(self, *page, scene, 1. + 0.16 * (1. - preview), preview);
                         }
                     }
                 }

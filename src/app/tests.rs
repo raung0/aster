@@ -173,7 +173,7 @@ fn headless_screen_layout_smoke() {
                 let _ = app.menu_with_slide(ui, &p, rect, scale, 0.);
                 let _ = app.login_ui(ui, &p, rect, scale);
                 app.page = Page::Grid;
-                let _ = app.grid(ui, &p, rect, scale);
+                app.grid(&p, rect, scale);
                 app.page = Page::Detail;
                 let _ = app.detail_panel(ui, &p, rect, scale);
                 app.page = Page::Overview;

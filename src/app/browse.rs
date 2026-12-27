@@ -60,66 +60,55 @@ impl App {
             );
         }
     }
+    pub(super) fn detail_labels(item: &Item, episode: Option<&Item>) -> [&'static str; 5] {
+        let (play, restart) = if item.kind == "Series" {
+            let resume =
+                episode.is_some_and(|episode| episode.user_data.playback_position_ticks > 0);
+            (
+                if resume {
+                    "continue watching"
+                } else {
+                    "start watching"
+                },
+                "play episode from beginning",
+            )
+        } else if item.container() {
+            ("browse items", "browse collection")
+        } else {
+            let resume = item.user_data.playback_position_ticks > 0;
+            (
+                if resume { "continue watching" } else { "play" },
+                "play from beginning",
+            )
+        };
+        [
+            play,
+            restart,
+            if item.user_data.is_favorite {
+                "remove from favorites"
+            } else {
+                "add to favorites"
+            },
+            "more info",
+            if item.user_data.played {
+                "mark unwatched"
+            } else {
+                "mark watched"
+            },
+        ]
+    }
+
     fn detail_layout(
         &self,
         p: &Painter,
         r: Rect,
         s: f32,
         item: &Item,
-    ) -> (Vec2, f32, f32, Vec<String>) {
-        let labels: Vec<String> = if item.container() {
-            vec![
-                if item.kind == "Series" {
-                    if self
-                        .current_episode()
-                        .is_some_and(|e| e.user_data.playback_position_ticks > 0)
-                    {
-                        "continue watching".into()
-                    } else {
-                        "start watching".into()
-                    }
-                } else {
-                    "browse items".into()
-                },
-                if item.kind == "Series" {
-                    "play episode from beginning".into()
-                } else {
-                    "browse collection".into()
-                },
-                if item.user_data.is_favorite {
-                    "remove from favorites".into()
-                } else {
-                    "add to favorites".into()
-                },
-                "more info".into(),
-                if item.user_data.played {
-                    "mark unwatched".into()
-                } else {
-                    "mark watched".into()
-                },
-            ]
-        } else {
-            vec![
-                (if item.user_data.playback_position_ticks > 0 {
-                    "continue watching"
-                } else {
-                    "play"
-                })
-                .into(),
-                "play from beginning".into(),
-                if item.user_data.is_favorite {
-                    "remove from favorites".into()
-                } else {
-                    "add to favorites".into()
-                },
-                "more info".into(),
-                if item.user_data.played {
-                    "mark unwatched".into()
-                } else {
-                    "mark watched".into()
-                },
-            ]
-        };
+    ) -> (Vec2, f32, f32, [&'static str; 5]) {
+        let episode = (item.kind == "Series")
+            .then(|| self.current_episode())
+            .flatten();
+        let labels = Self::detail_labels(item, episode.as_ref());
         let z = self.detail_zoom.value.clamp(1., MAX_ZOOM);
         let poster = vec2(203., 301.) * s * z;
         let font = poster.y / 340.;
@@ -149,9 +138,8 @@ impl App {
             -(width + 24. * s) * 0.5 * self.detail.value.clamp(0., 1.)
         })
     }
-    pub(super) fn grid(&mut self, _ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+    pub(super) fn grid(&mut self, p: &Painter, r: Rect, s: f32) {
         self.paint_grid(p, r, s, None);
-        Action::None
     }
 
     pub(super) fn preview_grid(&mut self, p: &Painter, r: Rect, s: f32, key: &str) {
@@ -467,7 +455,7 @@ impl App {
             .min(32. * s)
             .max(1.);
         let mut a = Action::None;
-        for (i, label_text) in labels.iter().enumerate() {
+        for (i, label_text) in labels.into_iter().enumerate() {
             let rr = Rect::from_min_size(
                 panel.min + vec2(0., menu_top + i as f32 * step),
                 vec2(panel.width(), step),
@@ -475,7 +463,7 @@ impl App {
             let reserve = if i == 0 { 32. * s } else { 0. };
             let measured = p
                 .layout_no_wrap(
-                    label_text.clone(),
+                    label_text.to_owned(),
                     FontId::proportional(23. * s),
                     Color32::WHITE,
                 )
@@ -503,7 +491,7 @@ impl App {
                 if let Some(resume) = resume {
                     let x = (rr.left()
                         + p.layout_no_wrap(
-                            label_text.clone(),
+                            label_text.to_owned(),
                             FontId::proportional(label_size),
                             Color32::WHITE,
                         )

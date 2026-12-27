@@ -615,24 +615,21 @@ impl Jellyfin {
         self.post(path,json!({"ItemId":item.id,"PositionTicks":(seconds.max(0.)*10_000_000.) as i64,"IsPaused":paused,"CanSeek":true,"PlayMethod":"DirectPlay"})).await
     }
     pub async fn favorite(&self, item: &Item) -> Result<()> {
-        let path = format!("Users/{}/FavoriteItems/{}", self.user, item.id);
-        let req = if item.user_data.is_favorite {
-            self.http.delete(self.url(&path)?)
-        } else {
-            self.http.post(self.url(&path)?)
-        };
-        io!(req.header(AUTHORIZATION, self.authorization()).send())
-            .map_err(|e| e.without_url().to_string())?
-            .error_for_status()
-            .map_err(|e| e.without_url().to_string())?;
-        Ok(())
+        self.toggle_item_flag(item, "FavoriteItems", item.user_data.is_favorite)
+            .await
     }
+
     pub async fn watched(&self, item: &Item) -> Result<()> {
-        let path = format!("Users/{}/PlayedItems/{}", self.user, item.id);
-        let req = if item.user_data.played {
-            self.http.delete(self.url(&path)?)
+        self.toggle_item_flag(item, "PlayedItems", item.user_data.played)
+            .await
+    }
+
+    async fn toggle_item_flag(&self, item: &Item, collection: &str, enabled: bool) -> Result<()> {
+        let url = self.url(&format!("Users/{}/{collection}/{}", self.user, item.id))?;
+        let req = if enabled {
+            self.http.delete(url)
         } else {
-            self.http.post(self.url(&path)?)
+            self.http.post(url)
         };
         io!(req.header(AUTHORIZATION, self.authorization()).send())
             .map_err(|e| e.without_url().to_string())?

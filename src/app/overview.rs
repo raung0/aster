@@ -422,141 +422,48 @@ impl App {
                     entries.push((name, Action::Season(Some(n))));
                 }
             }
-            // Keep the existing vertical focus order, but show season artwork beside
-            // each season name. Episode rows retain their compact layout.
-            if menu.season.is_none() && !entries.is_empty() {
-                let available = (r.bottom() - start - 22. * s).max(0.);
+            let show_seasons = !entries.is_empty();
+            if !show_seasons {
+                entries.extend(
+                    self.episodes
+                        .iter()
+                        .filter(|episode| {
+                            menu.season
+                                .is_none_or(|season| episode.parent_index_number == Some(season))
+                        })
+                        .map(|episode| {
+                            (
+                                format!(
+                                    "{:02}  {}",
+                                    episode.index_number.unwrap_or(0),
+                                    episode.name
+                                ),
+                                Action::Play(episode.clone(), true),
+                            )
+                        }),
+                );
+            }
+            let available = r.bottom() - start - 22. * s;
+            let (step, fade, scroll_id) = if show_seasons {
                 let step = (126. * s).min(available);
                 if step < 32. * s {
                     return a;
                 }
-                let count = (available / step).floor().max(1.) as usize;
-                menu.offset = menu_list_window(ui, "episode", entries.len(), count, menu.offset);
-                let len = entries.len();
-                let visual_offset = ui.ctx().animate_value_with_time(
-                    ui.id().with("season-list-scroll"),
-                    menu.offset as f32,
-                    0.18,
-                );
-                for (i, (name, act)) in entries
-                    .into_iter()
-                    .enumerate()
-                    .skip(menu.offset)
-                    .take(count)
-                {
-                    let rr = Rect::from_min_size(
-                        pos2(x, start + (i as f32 - visual_offset) * step),
-                        vec2(w, step),
-                    );
-                    let response = hit(ui, rr, ("episode", i));
-                    self.register_overview_submenu(ui, ("episode", i), &act, t);
-                    let cover_h = step - 12. * s;
-                    let cover = Rect::from_min_size(
-                        rr.min + vec2(0., 6. * s),
-                        vec2(cover_h * 2. / 3., cover_h),
-                    );
-                    let season_item = match &act {
-                        Action::Season(Some(n)) => self
-                            .seasons
-                            .iter()
-                            .find(|e| e.index_number == Some(*n))
-                            .cloned(),
-                        _ => None,
-                    };
-                    let watched = season_item.as_ref().map_or_else(
-                        || {
-                            if let Action::Season(Some(n)) = &act {
-                                let mut episodes = self
-                                    .episodes
-                                    .iter()
-                                    .filter(|e| e.parent_index_number == Some(*n))
-                                    .peekable();
-                                episodes.peek().is_some() && episodes.all(|e| e.user_data.played)
-                            } else {
-                                false
-                            }
-                        },
-                        |season| season.user_data.played,
-                    );
-                    let art = season_item
-                        .as_ref()
-                        .and_then(|season| self.image(season, "Primary"));
-                    let art = art.or_else(|| self.image(item, "Primary"));
-                    let text_x = cover.right() + 16. * s;
-                    list_fade(
-                        p,
-                        start,
-                        start + count as f32 * step,
-                        54. * s,
-                        visual_offset > 0.001,
-                        visual_offset < len.saturating_sub(count) as f32 - 0.001,
-                        |p, opacity| {
-                            if let Some(texture) = &art {
-                                tex_fit(p, cover, texture, t * opacity);
-                            } else {
-                                p.rect_filled(cover, 0., white(t * opacity * 0.06));
-                            }
-                            let clipped = p.with_clip_rect(
-                                Rect::from_min_max(
-                                    pos2(text_x - 8. * s, rr.top()),
-                                    rr.right_bottom(),
-                                )
-                                .intersect(p.clip_rect()),
-                            );
-                            label(
-                                &clipped,
-                                pos2(text_x, rr.center().y),
-                                &name,
-                                23. * s,
-                                t * opacity * if response.hovered() { 1. } else { 0.78 },
-                                response.hovered(),
-                            );
-                            if watched {
-                                let width = p
-                                    .layout_no_wrap(
-                                        name.clone(),
-                                        FontId::proportional(23. * s),
-                                        Color32::WHITE,
-                                    )
-                                    .size()
-                                    .x;
-                                watched_check(
-                                    &clipped,
-                                    pos2(text_x + width + 15. * s, rr.center().y),
-                                    22. * s,
-                                    t * opacity,
-                                );
-                            }
-                        },
-                    );
-                    if response.clicked() {
-                        a = act;
-                    }
-                }
-                return a;
-            }
-            if menu.season.is_some() || entries.is_empty() {
-                for e in self
-                    .episodes
-                    .iter()
-                    .filter(|e| menu.season.is_none_or(|s| e.parent_index_number == Some(s)))
-                {
-                    entries.push((
-                        format!("{:02}  {}", e.index_number.unwrap_or(0), e.name),
-                        Action::Play(e.clone(), true),
-                    ));
-                }
-            }
-            let step = 37. * s;
-            let count = ((r.bottom() - start - 22. * s) / step).floor().max(1.) as usize;
+                (step, 54. * s, ui.id().with("season-list-scroll"))
+            } else {
+                (
+                    37. * s,
+                    37. * s,
+                    ui.id().with(("episode-list-scroll", menu.season)),
+                )
+            };
+            let count = (available / step).floor().max(1.) as usize;
             menu.offset = menu_list_window(ui, "episode", entries.len(), count, menu.offset);
-            let len = entries.len();
-            let visual_offset = ui.ctx().animate_value_with_time(
-                ui.id().with(("episode-list-scroll", menu.season)),
-                menu.offset as f32,
-                0.18,
-            );
-            for (i, (name, act)) in entries
+            let last_offset = entries.len().saturating_sub(count) as f32;
+            let visual_offset =
+                ui.ctx()
+                    .animate_value_with_time(scroll_id, menu.offset as f32, 0.18);
+            for (i, (name, action)) in entries
                 .into_iter()
                 .enumerate()
                 .skip(menu.offset)
@@ -566,26 +473,69 @@ impl App {
                     pos2(x, start + (i as f32 - visual_offset) * step),
                     vec2(w, step),
                 );
-                let response = hit(ui, rr, ("episode", i));
-                let watched = matches!(&act, Action::Play(episode, _) if episode.user_data.played);
+                let id = ("episode", i);
+                let response = hit(ui, rr, id);
+                let (cover, art, watched) = match &action {
+                    Action::Season(Some(number)) => {
+                        self.register_overview_submenu(ui, id, &action, t);
+                        let height = step - 12. * s;
+                        let cover = Rect::from_min_size(
+                            rr.min + vec2(0., 6. * s),
+                            vec2(height * 2. / 3., height),
+                        );
+                        let season = self
+                            .seasons
+                            .iter()
+                            .find(|e| e.index_number == Some(*number))
+                            .cloned();
+                        let watched = season.as_ref().map_or_else(
+                            || {
+                                let mut episodes = self
+                                    .episodes
+                                    .iter()
+                                    .filter(|e| e.parent_index_number == Some(*number))
+                                    .peekable();
+                                episodes.peek().is_some() && episodes.all(|e| e.user_data.played)
+                            },
+                            |season| season.user_data.played,
+                        );
+                        let art = season
+                            .as_ref()
+                            .and_then(|season| self.image(season, "Primary"))
+                            .or_else(|| self.image(item, "Primary"));
+                        (Some(cover), art, watched)
+                    }
+                    Action::Play(episode, _) => (None, None, episode.user_data.played),
+                    _ => unreachable!("overview rows are seasons or episodes"),
+                };
+                let (text_x, clip_x) = cover.map_or((rr.left(), rr.left()), |cover| {
+                    (cover.right() + 16. * s, cover.right() + 8. * s)
+                });
                 list_fade(
                     p,
                     start,
                     start + count as f32 * step,
-                    37. * s,
+                    fade,
                     visual_offset > 0.001,
-                    visual_offset < len.saturating_sub(count) as f32 - 0.001,
+                    visual_offset < last_offset - 0.001,
                     |p, opacity| {
-                        let text_painter = p.with_clip_rect(
-                            p.clip_rect()
-                                .intersect(Rect::from_min_max(rr.min, rr.right_bottom())),
-                        );
+                        let alpha = t * opacity;
+                        if let Some(cover) = cover {
+                            if let Some(texture) = &art {
+                                tex_fit(p, cover, texture, alpha);
+                            } else {
+                                p.rect_filled(cover, 0., white(alpha * 0.06));
+                            }
+                        }
+                        let clipped = p.with_clip_rect(p.clip_rect().intersect(
+                            Rect::from_min_max(pos2(clip_x, rr.top()), rr.right_bottom()),
+                        ));
                         label(
-                            &text_painter,
-                            rr.left_center(),
+                            &clipped,
+                            pos2(text_x, rr.center().y),
                             &name,
                             23. * s,
-                            t * opacity * if response.hovered() { 1. } else { 0.78 },
+                            alpha * if response.hovered() { 1. } else { 0.78 },
                             response.hovered(),
                         );
                         if watched {
@@ -598,23 +548,27 @@ impl App {
                                 .size()
                                 .x;
                             watched_check(
-                                &text_painter,
-                                pos2(rr.left() + width + 15. * s, rr.center().y),
+                                &clipped,
+                                pos2(text_x + width + 15. * s, rr.center().y),
                                 22. * s,
-                                t * opacity,
+                                alpha,
                             );
                         }
                     },
                 );
                 if response.clicked() {
-                    a = act;
+                    a = action;
                 }
             }
             return a;
         }
         let y = start;
+        let episode = (item.kind == "Series")
+            .then(|| self.current_episode())
+            .flatten();
+        let [play, restart, favorite, _, watched] = Self::detail_labels(item, episode.as_ref());
         let actions = if item.kind == "Series" {
-            let e = self.current_episode();
+            let e = episode.as_ref();
             let suffix = e
                 .as_ref()
                 .map(|e| {
@@ -627,23 +581,8 @@ impl App {
                 })
                 .unwrap_or_default();
             vec![
-                (
-                    format!(
-                        "{}{suffix}",
-                        if e.as_ref()
-                            .is_some_and(|ep| ep.user_data.playback_position_ticks > 0)
-                        {
-                            "continue watching"
-                        } else {
-                            "start watching"
-                        }
-                    ),
-                    Action::Detail(0),
-                ),
-                (
-                    format!("play episode from beginning{suffix}"),
-                    Action::Detail(1),
-                ),
+                (format!("{play}{suffix}"), Action::Detail(0)),
+                (format!("{restart}{suffix}"), Action::Detail(1)),
                 (
                     format!(
                         "browse {}",
@@ -658,56 +597,14 @@ impl App {
                     Action::Season(e.and_then(|e| e.parent_index_number)),
                 ),
                 ("browse all seasons".into(), Action::Season(None)),
-                (
-                    (if item.user_data.is_favorite {
-                        "remove from favorites"
-                    } else {
-                        "add to favorites"
-                    })
-                    .into(),
-                    Action::Detail(2),
-                ),
+                (favorite.into(), Action::Detail(2)),
             ]
         } else {
             vec![
-                (
-                    (if item.container() {
-                        "browse items"
-                    } else if item.user_data.playback_position_ticks > 0 {
-                        "continue watching"
-                    } else {
-                        "play"
-                    })
-                    .into(),
-                    Action::Detail(0),
-                ),
-                (
-                    (if item.container() {
-                        "browse collection"
-                    } else {
-                        "play from beginning"
-                    })
-                    .into(),
-                    Action::Detail(1),
-                ),
-                (
-                    (if item.user_data.is_favorite {
-                        "remove from favorites"
-                    } else {
-                        "add to favorites"
-                    })
-                    .into(),
-                    Action::Detail(2),
-                ),
-                (
-                    (if item.user_data.played {
-                        "mark unwatched"
-                    } else {
-                        "mark watched"
-                    })
-                    .into(),
-                    Action::Detail(4),
-                ),
+                (play.into(), Action::Detail(0)),
+                (restart.into(), Action::Detail(1)),
+                (favorite.into(), Action::Detail(2)),
+                (watched.into(), Action::Detail(4)),
             ]
         };
         for (i, (name, act)) in actions.into_iter().enumerate() {
@@ -727,9 +624,9 @@ impl App {
             }
             if i == 0 && (!item.container() || item.kind == "Series") {
                 let resume = if item.kind == "Series" {
-                    self.current_episode()
+                    episode.as_ref()
                 } else {
-                    Some(item.clone())
+                    Some(item)
                 };
                 if let Some(resume) = resume {
                     let x = rr.left()
@@ -741,7 +638,7 @@ impl App {
                         .size()
                         .x
                         + 17. * s;
-                    resume_ring(p, pos2(x, rr.center().y), 9. * s, &resume, t);
+                    resume_ring(p, pos2(x, rr.center().y), 9. * s, resume, t);
                 }
             }
         }

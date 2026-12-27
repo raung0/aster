@@ -163,6 +163,34 @@ impl App {
             rows
         }
     }
+    pub(super) fn settings_rows(&self) -> [(String, Action); DEVELOPER_SETTINGS_INDEX + 1] {
+        [
+            (format!("server: {}", self.server), Action::None),
+            (
+                format!(
+                    "background trailers: {}",
+                    if self.autoplay_trailer { "on" } else { "off" }
+                ),
+                Action::TrailerToggle,
+            ),
+            (
+                format!(
+                    "invert grid movement: {}",
+                    if self.invert_grid_pan { "on" } else { "off" }
+                ),
+                Action::InvertGridPan,
+            ),
+            ("preferred audio".into(), Action::LanguageMenu(false)),
+            ("preferred subtitles".into(), Action::LanguageMenu(true)),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("controller".into(), Action::Controller),
+            ("toggle fullscreen".into(), Action::ToggleFull),
+            ("quit aster".into(), Action::Quit),
+            ("sign out".into(), Action::Logout),
+            ("developer options".into(), Action::Developer),
+        ]
+    }
+
     pub(super) fn settings(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
         let clip = p.clip_rect().intersect(r);
         if !clip.is_positive() {
@@ -191,31 +219,7 @@ impl App {
         } else {
             self.settings_selection
         };
-        let rows = [
-            (format!("server: {}", self.server), Action::None),
-            (
-                format!(
-                    "background trailers: {}",
-                    if self.autoplay_trailer { "on" } else { "off" }
-                ),
-                Action::TrailerToggle,
-            ),
-            (
-                format!(
-                    "invert grid movement: {}",
-                    if self.invert_grid_pan { "on" } else { "off" }
-                ),
-                Action::InvertGridPan,
-            ),
-            ("preferred audio".into(), Action::LanguageMenu(false)),
-            ("preferred subtitles".into(), Action::LanguageMenu(true)),
-            #[cfg(not(target_arch = "wasm32"))]
-            ("controller".into(), Action::Controller),
-            ("toggle fullscreen".into(), Action::ToggleFull),
-            ("quit aster".into(), Action::Quit),
-            ("sign out".into(), Action::Logout),
-            ("developer options".into(), Action::Developer),
-        ];
+        let rows = self.settings_rows();
         let row_count = rows.len() - usize::from(!cfg!(debug_assertions));
         self.settings_scroll.target = (1..row_count)
             .find(|i| selected == Some(ui.id().with(("settings", *i))))
