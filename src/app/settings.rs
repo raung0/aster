@@ -162,39 +162,6 @@ impl App {
             rows
         }
     }
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn settings_column(
-        &self,
-        p: &Painter,
-        r: Rect,
-        s: f32,
-        rows: impl Iterator<Item = impl AsRef<str>>,
-        scroll: f32,
-        index: usize,
-        active: bool,
-        dim: f32,
-    ) {
-        let clip = p.clip_rect().intersect(Rect::from_min_max(
-            pos2(p.clip_rect().left(), r.top()),
-            pos2(p.clip_rect().right(), r.bottom()),
-        ));
-        if !clip.is_positive() {
-            return;
-        }
-        let painter = p.with_clip_rect(clip);
-        let y = r.center().y - scroll * MENU_ROW_HEIGHT * s;
-        for (i, text) in rows.enumerate() {
-            let focused = i == index;
-            label(
-                &painter,
-                pos2(r.left(), y + i as f32 * MENU_ROW_HEIGHT * s),
-                text.as_ref(),
-                MENU_FONT_SIZE * s,
-                dim * if focused { 1. } else { 0.65 },
-                focused && active,
-            );
-        }
-    }
     pub(super) fn settings(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
         let clip = p.clip_rect().intersect(r);
         if !clip.is_positive() {
@@ -259,16 +226,18 @@ impl App {
                 vec2(r.width().max(1.), MENU_ROW_HEIGHT * s),
             );
             if settings_active && i != 0 {
-                if row(
-                    ui,
+                let response = hit(ui, rr, ("settings", i));
+                let focused = response.hovered();
+                self.menu_column_label(
                     p,
-                    rr,
+                    rr.left_center(),
                     &text,
-                    MENU_FONT_SIZE * s,
-                    false,
-                    ("settings", i),
-                    1.,
-                ) {
+                    s,
+                    if focused { 1. } else { 0.78 },
+                    focused,
+                    ui.id().with(("settings-marquee", i)),
+                );
+                if response.clicked() {
                     a = act;
                 }
             } else {

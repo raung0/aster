@@ -48,6 +48,9 @@ pub struct Item {
     pub image_tags: std::collections::HashMap<String, String>,
     #[serde(deserialize_with = "null_default")]
     pub backdrop_image_tags: Vec<String>,
+    pub parent_backdrop_item_id: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub parent_backdrop_image_tags: Vec<String>,
     #[serde(deserialize_with = "null_default")]
     pub user_data: UserData,
     pub index_number: Option<i32>,
@@ -343,6 +346,32 @@ impl Jellyfin {
             .get::<Items>(&format!("Users/{}/Views", self.user), &[])
             .await?
             .items)
+    }
+    pub async fn resume_items(&self) -> Result<Vec<Item>> {
+        let mut items = Vec::new();
+        loop {
+            let start = items.len().to_string();
+            let page: Items = self
+                .get(
+                    &format!("Users/{}/Items/Resume", self.user),
+                    &[
+                        ("MediaTypes", "Video"),
+                        ("Fields", FIELDS),
+                        ("EnableUserData", "true"),
+                        ("StartIndex", &start),
+                        ("Limit", "200"),
+                    ],
+                )
+                .await?;
+            let count = page.items.len();
+            items.extend(page.items);
+            if count == 0
+                || (page.total_record_count > 0 && items.len() >= page.total_record_count)
+                || (page.total_record_count == 0 && count < 200)
+            {
+                return Ok(items);
+            }
+        }
     }
     pub async fn collection(&self, parent: Option<&str>, types: &str) -> Result<Vec<Item>> {
         let mut result = Vec::new();

@@ -6,17 +6,16 @@ impl App {
             match page {
                 Page::Login => 0,
                 Page::Menu => 1,
-                Page::Grid | Page::Settings => 2,
+                Page::Grid | Page::Settings | Page::ContinueWatching => 2,
                 Page::Detail | Page::Filter | Page::KeyboardTest => 3,
                 Page::Overview => 4,
                 Page::Playing => 5,
             }
         }
         self.outgoing_back = self.back_commit.take();
-        if matches!(
-            (from, self.page),
-            (Page::Menu, Page::Settings) | (Page::Settings, Page::Menu)
-        ) {
+        if (from == Page::Menu && self.page.is_menu_submenu())
+            || (self.page == Page::Menu && from.is_menu_submenu())
+        {
             self.page_scale.set(1.);
             self.outgoing_scene.clear();
             self.outgoing_textures.clear();
@@ -279,6 +278,9 @@ impl eframe::App for App {
         if old_scope != (self.page, self.keyboard) {
             ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
         }
+        if old_scope.0 != self.page {
+            ctx.data_mut(|d| d.remove::<(Id, f32)>(Id::new("menu-marquee")));
+        }
         if old_scope.0 != self.page || self.back_commit.is_some() {
             self.start_page_transition(old_scope.0);
         }
@@ -287,9 +289,18 @@ impl eframe::App for App {
             self.back_preview.update_slide(dt, 18.);
         }
         let preview = self.back_preview.value.clamp(0., 1.);
-        let settings_forward = self.page == Page::Menu
-            && self.menu_index == self.libraries.len()
-            && self.forward_preview.value > 0.001;
+        let submenu_forward = (self.page == Page::Menu && self.forward_preview.value > 0.001)
+            .then(|| self.menu_submenu_at(self.menu_index))
+            .flatten();
+        if self.page.is_menu_submenu() {
+            self.menu_submenu_page = self.page;
+            if old_scope.0 == Page::Playing {
+                self.menu_submenu_slide.set(1.);
+                self.menu_submenu_y.set(0.);
+            }
+        } else if let Some(page) = submenu_forward {
+            self.menu_submenu_page = page;
+        }
         self.quit_slide.target = if self.quit_open { 1. } else { 0. };
         if self.page == Page::Menu && !self.quit_open && self.back_tracking {
             self.quit_slide.value = preview;
@@ -302,6 +313,8 @@ impl eframe::App for App {
         self.menu_scroll.target = self.menu_index as f32;
         self.menu_scroll.update(dt, 18.);
         self.settings_scroll.update(dt, 18.);
+        self.resume_scroll.target = self.resume_index as f32;
+        self.resume_scroll.update(dt, 18.);
         if self.language_menu.is_some() && !self.language_add && !self.language_remove {
             self.language_parent_scroll.target = self.language_index as f32;
         }
@@ -332,34 +345,37 @@ impl eframe::App for App {
         if !dragging_child {
             self.language_child_slide.update_slide(dt, 16.);
         }
-        self.settings_slide.target = if self.page == Page::Settings { 1. } else { 0. };
-        if self.page == Page::Settings && self.back_tracking {
-            self.settings_slide.value = 1. - preview;
-            self.settings_slide.velocity = 0.;
-        } else if settings_forward {
-            self.settings_slide.value = self.forward_preview.value;
-            self.settings_slide.velocity = self.forward_preview.velocity;
+        self.menu_submenu_slide.target = if self.page.is_menu_submenu() { 1. } else { 0. };
+        if self.page.is_menu_submenu() && self.back_tracking {
+            self.menu_submenu_slide.value = 1. - preview;
+            self.menu_submenu_slide.velocity = 0.;
+        } else if submenu_forward.is_some() {
+            self.menu_submenu_slide.value = self.forward_preview.value;
+            self.menu_submenu_slide.velocity = self.forward_preview.velocity;
         } else {
-            self.settings_slide.update_slide(dt, 16.);
+            self.menu_submenu_slide.update_slide(dt, 16.);
         }
-        let settings_open = self.page == Page::Settings || settings_forward;
-        if settings_open && self.settings_y.target < 0. && self.settings_y.value <= -0.99 {
-            self.settings_y.set(1.);
+        let menu_submenu_open = self.page.is_menu_submenu() || submenu_forward.is_some();
+        if menu_submenu_open
+            && self.menu_submenu_y.target < 0.
+            && self.menu_submenu_y.value <= -0.99
+        {
+            self.menu_submenu_y.set(1.);
         }
-        self.settings_y.target = if settings_open {
+        self.menu_submenu_y.target = if menu_submenu_open {
             0.
-        } else if self.settings_y.target == 1. {
+        } else if self.menu_submenu_y.target == 1. {
             1.
         } else {
             -1.
         };
-        self.settings_y.update_slide(dt, 16.);
-        if self.page == Page::Settings && self.back_tracking {
-            self.settings_y.value = -preview;
-            self.settings_y.velocity = 0.;
-        } else if settings_forward {
-            self.settings_y.value = 1. - self.forward_preview.value;
-            self.settings_y.velocity = -self.forward_preview.velocity;
+        self.menu_submenu_y.update_slide(dt, 16.);
+        if self.page.is_menu_submenu() && self.back_tracking {
+            self.menu_submenu_y.value = -preview;
+            self.menu_submenu_y.velocity = 0.;
+        } else if submenu_forward.is_some() {
+            self.menu_submenu_y.value = 1. - self.forward_preview.value;
+            self.menu_submenu_y.velocity = -self.forward_preview.velocity;
         }
         // Preview the next column without changing the committed navigation state.
         if self.settings_forward_swipe.is_some() {
@@ -404,6 +420,7 @@ impl eframe::App for App {
             self.overview.value = self.forward_preview.value;
             self.overview.velocity = self.forward_preview.velocity;
         }
+        self.update_resume_art();
         let drawn_scope = (self.page, self.keyboard);
         CentralPanel::default()
             .frame(Frame::NONE.fill(Color32::BLACK))
@@ -442,9 +459,9 @@ impl eframe::App for App {
                 });
                 let mut a = match self.page {
                     Page::Login => self.login_ui(ui, &p, r, s),
-                    Page::Menu | Page::Settings => {
-                        let t = self.settings_slide.value.clamp(0., 1.);
-                        let active = self.page == Page::Settings;
+                    Page::Menu | Page::Settings | Page::ContinueWatching => {
+                        let t = self.menu_submenu_slide.value.clamp(0., 1.);
+                        let active = self.page.is_menu_submenu();
                         let font = FontId::proportional(MENU_FONT_SIZE * s);
                         let width = |text: &str| {
                             p.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
@@ -455,7 +472,7 @@ impl eframe::App for App {
                             .libraries
                             .iter()
                             .map(|lib| width(&lib.name.to_lowercase()))
-                            .chain(std::iter::once(width("settings")))
+                            .chain(MENU_SUBMENUS.map(|(_, label)| width(label)))
                             .fold(0.0_f32, f32::max);
                         let settings_width = [
                             format!("server: {}", self.server),
@@ -532,14 +549,22 @@ impl eframe::App for App {
                                 );
                             }
                         }
-                        if t > 0.001 || active {
-                            let split = r.left() + (65. - 38. * t) * s + menu_width + gap - shift;
+                        let split = r.left() + (65. - 38. * t) * s + menu_width + gap - shift;
+                        let panel_origin =
+                            pos2(split, r.top() + self.menu_submenu_y.value * r.height());
+                        if (t > 0.001 || active) && self.menu_submenu_page == Page::ContinueWatching
+                        {
+                            let panel = Rect::from_min_size(
+                                panel_origin,
+                                vec2((r.right() - split - gap).max(0.), r.height()),
+                            );
+                            self.continue_watching(&p.with_clip_rect(r.intersect(panel)), panel, s);
+                            base
+                        } else if t > 0.001 || active {
                             let lx = split + settings_width + gap;
                             let cx = lx + parent_width + gap;
-                            let panel = Rect::from_min_size(
-                                pos2(split, r.top() + self.settings_y.value * r.height()),
-                                vec2(settings_width, r.height()),
-                            );
+                            let panel =
+                                Rect::from_min_size(panel_origin, vec2(settings_width, r.height()));
                             let painter = p.with_clip_rect(r.intersect(Rect::from_min_max(
                                 pos2(split, r.top()),
                                 pos2(lx - gap, r.bottom()),
@@ -560,7 +585,7 @@ impl eframe::App for App {
                                     vec2(parent_width, r.height()),
                                 );
                                 match self.settings_column_kind {
-                                    SettingsColumn::Language => self.settings_column(
+                                    SettingsColumn::Language => self.menu_column(
                                         &p.with_clip_rect(r),
                                         lp,
                                         s,
@@ -571,7 +596,7 @@ impl eframe::App for App {
                                         1. - 0.65 * c,
                                     ),
                                     #[cfg(not(target_arch = "wasm32"))]
-                                    SettingsColumn::Controller => self.settings_column(
+                                    SettingsColumn::Controller => self.menu_column(
                                         &p.with_clip_rect(r),
                                         lp,
                                         s,
@@ -581,7 +606,7 @@ impl eframe::App for App {
                                         self.controller_open && !self.controller_popup_open(),
                                         1.,
                                     ),
-                                    SettingsColumn::Developer => self.settings_column(
+                                    SettingsColumn::Developer => self.menu_column(
                                         &p.with_clip_rect(r),
                                         lp,
                                         s,
@@ -604,7 +629,7 @@ impl eframe::App for App {
                                         vec2((r.right() - cx).max(1.), r.height()),
                                     );
                                     // Move the entire scroll viewport, not an unbounded list of labels.
-                                    self.settings_column(
+                                    self.menu_column(
                                         &p.with_clip_rect(r.intersect(cp)),
                                         cp,
                                         s,
@@ -844,6 +869,7 @@ impl eframe::App for App {
                             Page::Detail
                                 | Page::Filter
                                 | Page::Settings
+                                | Page::ContinueWatching
                                 | Page::Menu
                                 | Page::Overview
                         )
@@ -936,9 +962,10 @@ impl eframe::App for App {
             self.quit_slide,
             self.quit_scroll,
             self.menu_scroll,
+            self.resume_scroll,
             self.settings_scroll,
-            self.settings_slide,
-            self.settings_y,
+            self.menu_submenu_slide,
+            self.menu_submenu_y,
             self.language_scroll,
             self.language_parent_scroll,
             self.language_slide,

@@ -408,11 +408,11 @@ impl App {
                 {
                     if self.page == Page::Menu {
                         self.action(ctx, Action::Menu(self.menu_index));
-                        if self.page == Page::Settings {
-                            self.settings_slide.value = progress;
-                            self.settings_slide.velocity = 0.;
-                            self.settings_y.value = 1. - progress;
-                            self.settings_y.velocity = 0.;
+                        if self.page.is_menu_submenu() {
+                            self.menu_submenu_slide.value = progress;
+                            self.menu_submenu_slide.velocity = 0.;
+                            self.menu_submenu_y.value = 1. - progress;
+                            self.menu_submenu_y.velocity = 0.;
                         } else if self.page == Page::Grid {
                             self.back_commit = Some((true, progress));
                         }
@@ -886,7 +886,7 @@ impl App {
                     self.action(ctx, Action::Filter);
                 }
             }
-            Page::Menu | Page::Detail => {
+            Page::Menu | Page::ContinueWatching | Page::Detail => {
                 self.scroll_acc += g.pan.y;
                 let step = if self.scroll_acc > 35. || down {
                     self.scroll_acc = 0.;
@@ -899,10 +899,21 @@ impl App {
                 };
                 if self.page == Page::Menu {
                     self.menu_index = (self.menu_index as i32 + step)
-                        .clamp(0, self.libraries.len() as i32)
+                        .clamp(0, (self.libraries.len() + MENU_SUBMENUS.len() - 1) as i32)
                         as usize;
                     if enter {
                         self.action(ctx, Action::Menu(self.menu_index));
+                    }
+                } else if self.page == Page::ContinueWatching {
+                    self.resume_index = (self.resume_index as i32 + step)
+                        .clamp(0, self.resume_items.len().saturating_sub(1) as i32)
+                        as usize;
+                    if enter {
+                        if let Some(item) = self.resume_items.get(self.resume_index).cloned() {
+                            self.begin_play(ctx, item, true);
+                        } else if self.resume_failed {
+                            self.refresh_resume_items(ctx);
+                        }
                     }
                 } else {
                     if step != 0 {

@@ -622,6 +622,7 @@ impl App {
                 .items
                 .iter_mut()
                 .chain(self.episodes.iter_mut())
+                .chain(self.resume_items.iter_mut())
                 .chain(self.selected.iter_mut())
             {
                 if x.id == id {

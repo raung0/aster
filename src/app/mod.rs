@@ -53,8 +53,14 @@ enum Reply {
     Image(String, JResult<ColorImage>),
     Notice(JResult<()>),
     ScrubPreview(u64, i64, JResult<ColorImage>),
+    ResumeItems(u64, JResult<Vec<Item>>),
     Playlists(u64, JResult<Vec<Item>>),
 }
+struct ResumeArtwork {
+    texture: TextureHandle,
+    row: usize,
+}
+
 struct ImageJob {
     api: Jellyfin,
     key: String,
@@ -62,6 +68,7 @@ struct ImageJob {
     kind: String,
     width: u32,
     tag: String,
+    soften_background: bool,
 }
 impl ImageJob {
     async fn run(self) -> Reply {
@@ -72,16 +79,35 @@ impl ImageJob {
             kind,
             width,
             tag,
+            soften_background,
         } = self;
         Reply::Image(
             key,
             api.image(&id, &kind, width, &tag).await.map(|img| {
+                // Soften the fallback when the source has too few pixels for a landscape crop.
+                let effective_width = (img.width() as f32).min(img.height() as f32 * 16. / 9.);
+                let img = if soften_background && effective_width < 1600. {
+                    image::imageops::fast_blur(&img, (effective_width * 0.003).max(1.))
+                } else {
+                    img
+                };
                 ColorImage::from_rgba_unmultiplied(
                     [img.width() as usize, img.height() as usize],
                     img.as_raw(),
                 )
             }),
         )
+    }
+}
+
+const MENU_SUBMENUS: [(Page, &str); 2] = [
+    (Page::Settings, "settings"),
+    (Page::ContinueWatching, "continue watching"),
+];
+
+impl Page {
+    fn is_menu_submenu(self) -> bool {
+        matches!(self, Self::Settings | Self::ContinueWatching)
     }
 }
 
@@ -96,6 +122,7 @@ enum Page {
     Overview,
     Filter,
     Settings,
+    ContinueWatching,
     KeyboardTest,
     Playing,
 }
@@ -222,6 +249,15 @@ pub(crate) struct App {
     season: Option<i32>,
     browsing: bool,
     menu_index: usize,
+    menu_submenu_page: Page,
+    resume_items: Vec<Item>,
+    resume_index: usize,
+    resume_scroll: Spring,
+    resume_loading: bool,
+    resume_failed: bool,
+    resume_art: Option<ResumeArtwork>,
+    resume_art_previous: Option<ResumeArtwork>,
+    resume_art_since: f32,
     quit_open: bool,
     quit_index: usize,
     quit_slide: Spring,
@@ -268,7 +304,7 @@ pub(crate) struct App {
     outgoing_back: Option<(bool, f32)>,
     parent_scenes: Vec<(Page, Vec<epaint::ClippedShape>, Vec<TextureHandle>)>,
     page_scale: Spring,
-    settings_slide: Spring,
+    menu_submenu_slide: Spring,
     menu_scroll: Spring,
     settings_scroll: Spring,
     settings_selection: Option<Id>,
@@ -281,7 +317,7 @@ pub(crate) struct App {
     language_parent_scroll: Spring,
     language_slide: Spring,
     language_child_slide: Spring,
-    settings_y: Spring,
+    menu_submenu_y: Spring,
     language_exit_rows: Vec<String>,
     language_child_exit_rows: Vec<String>,
     language_exit_index: usize,
@@ -455,6 +491,15 @@ impl App {
             season: None,
             browsing: false,
             menu_index: 0,
+            menu_submenu_page: Page::Settings,
+            resume_items: Vec::new(),
+            resume_index: 0,
+            resume_scroll: Spring::new(0.),
+            resume_loading: false,
+            resume_failed: false,
+            resume_art: None,
+            resume_art_previous: None,
+            resume_art_since: 0.,
             quit_open: false,
             quit_index: 1,
             quit_slide: Spring::new(0.),
@@ -501,7 +546,7 @@ impl App {
             outgoing_back: None,
             parent_scenes: Vec::new(),
             page_scale: Spring::new(1.),
-            settings_slide: Spring::new(0.),
+            menu_submenu_slide: Spring::new(0.),
             menu_scroll: Spring::new(0.),
             settings_scroll: Spring::new(1.),
             settings_selection: None,
@@ -514,7 +559,7 @@ impl App {
             language_parent_scroll: Spring::new(0.),
             language_slide: Spring::new(0.),
             language_child_slide: Spring::new(0.),
-            settings_y: Spring::new(1.),
+            menu_submenu_y: Spring::new(1.),
             language_exit_rows: Vec::new(),
             language_child_exit_rows: Vec::new(),
             language_exit_index: 0,
@@ -928,7 +973,7 @@ impl App {
                 self.reset_keyboard();
                 self.page = Page::Settings;
             }
-            Page::Settings => self.page = Page::Menu,
+            Page::Settings | Page::ContinueWatching => self.page = Page::Menu,
             Page::Menu => {
                 self.quit_open = !self.quit_open;
                 if self.quit_open {
@@ -937,6 +982,21 @@ impl App {
                 }
             }
             Page::Login => {}
+        }
+    }
+    fn menu_submenu_at(&self, index: usize) -> Option<Page> {
+        MENU_SUBMENUS
+            .get(index.checked_sub(self.libraries.len())?)
+            .map(|&(page, _)| page)
+    }
+    fn refresh_resume_items(&mut self, ctx: &Context) {
+        if let Some(api) = self.session.clone().filter(|_| !self.resume_loading) {
+            self.resume_loading = true;
+            self.resume_failed = false;
+            let generation = self.image_generation;
+            self.job(ctx, async move {
+                Reply::ResumeItems(generation, api.resume_items().await)
+            });
         }
     }
     fn warm_menu(&mut self, ctx: &Context) {
@@ -980,53 +1040,70 @@ impl App {
         }
     }
     fn image(&mut self, item: &Item, kind: &str) -> Option<TextureHandle> {
+        self.image_with_loading(item, kind).0
+    }
+
+    fn image_with_loading(&mut self, item: &Item, kind: &str) -> (Option<TextureHandle>, bool) {
         if kind == "Primary"
             && !item.has_primary()
             && item.kind != "Episode"
             && item.kind != "Audio"
         {
-            return None;
+            return (None, false);
         }
-        let (kind, width) = if kind == "Preview" {
-            ("Primary", 1920)
-        } else if kind == "Backdrop" {
-            (kind, 1920)
-        } else if kind == "Logo" {
-            (kind, 640)
-        } else {
-            (kind, 320)
+        let inherited = kind == "ResumeParentBackdrop";
+        let (kind, width, soften_background) = match kind {
+            "Preview" => ("Primary", 1920, false),
+            "Backdrop" => ("Backdrop", 1920, false),
+            "Logo" => ("Logo", 640, false),
+            "ResumeBackdrop" | "ResumeParentBackdrop" => ("Backdrop", 2560, true),
+            "ResumePrimary" => ("Primary", 2560, true),
+            _ => (kind, 320, false),
         };
-        let tag = if kind == "Backdrop" {
-            item.backdrop_image_tags.first()
+        let (id, tag) = if inherited {
+            let Some(id) = item
+                .parent_backdrop_item_id
+                .as_deref()
+                .or(item.series_id.as_deref())
+            else {
+                return (None, false);
+            };
+            (id, item.parent_backdrop_image_tags.first())
+        } else if kind == "Backdrop" {
+            (item.id.as_str(), item.backdrop_image_tags.first())
         } else {
-            item.image_tags.get(kind)
-        }
-        .cloned()
-        .unwrap_or_default();
-        let key = format!("{}:{}:{kind}:{width}:{tag}", self.image_generation, item.id);
+            (item.id.as_str(), item.image_tags.get(kind))
+        };
+        let tag = tag.cloned().unwrap_or_default();
+        let key = format!("{}:{id}:{kind}:{width}:{tag}", self.image_generation);
         if let Some((texture, last_used)) = self.textures.get_mut(&key) {
             *last_used = self.clock;
-            return Some(texture.clone());
+            return (Some(texture.clone()), false);
         }
-        if self.pending.contains(&key) || self.failed.contains(&key) || self.pending.len() >= 48 {
-            return None;
+        if self.failed.contains(&key) {
+            return (None, false);
+        }
+        if self.pending.contains(&key) || self.pending.len() >= 48 {
+            return (None, self.session.is_some());
         }
         if let Some(api) = self.session.clone() {
             self.pending.insert(key.clone());
             let job = ImageJob {
                 api,
                 key,
-                id: item.id.clone(),
+                id: id.into(),
                 kind: kind.into(),
                 width,
                 tag,
+                soften_background,
             };
             #[cfg(not(target_arch = "wasm32"))]
             let _ = self.image_tx.send(job);
             #[cfg(target_arch = "wasm32")]
             self.job(&self.context, job.run());
+            return (None, true);
         }
-        None
+        (None, false)
     }
     fn replies(&mut self, ctx: &Context) {
         // Keep bursts of decoded artwork from monopolizing the UI frame.
@@ -1086,6 +1163,23 @@ impl App {
                         Err(e) => self.notify(e),
                     }
                 }
+                Reply::ResumeItems(generation, result) if generation == self.image_generation => {
+                    self.resume_loading = false;
+                    match result {
+                        Ok(items) => {
+                            let selected = self.resume_items.get(self.resume_index);
+                            let index = selected
+                                .and_then(|item| items.iter().position(|next| next.id == item.id))
+                                .unwrap_or_else(|| {
+                                    self.resume_index.min(items.len().saturating_sub(1))
+                                });
+                            self.resume_items = items;
+                            self.resume_index = index;
+                            self.resume_scroll.set(index as f32);
+                        }
+                        Err(_) => self.resume_failed = true,
+                    }
+                }
                 Reply::Items(id, r) if id == self.request => {
                     self.busy = false;
                     match r {
@@ -1103,7 +1197,7 @@ impl App {
                         Err(e) => self.notify(e),
                     }
                 }
-                Reply::Items(..) => {}
+                Reply::Items(..) | Reply::ResumeItems(..) => {}
                 Reply::WarmLibrary(generation, key, result) => {
                     if generation == self.image_generation {
                         if let Ok(items) = result {
@@ -1288,8 +1382,11 @@ impl App {
                 self.menu_index = i;
                 if let Some(lib) = self.libraries.get(i).cloned() {
                     self.request_items(ctx, Some(lib.id), String::new(), lib.name.to_lowercase());
-                } else if i == self.libraries.len() {
-                    self.page = Page::Settings;
+                } else if let Some(page) = self.menu_submenu_at(i) {
+                    self.page = page;
+                    if page == Page::ContinueWatching {
+                        self.refresh_resume_items(ctx);
+                    }
                 }
             }
             Action::Detail(i) => self.detail_action(ctx, i),
@@ -1357,6 +1454,13 @@ impl App {
                 self.filter_cards.clear();
                 self.filter_from_cards.clear();
                 self.libraries.clear();
+                self.resume_items.clear();
+                self.resume_index = 0;
+                self.resume_scroll.set(0.);
+                self.resume_loading = false;
+                self.resume_failed = false;
+                self.resume_art = None;
+                self.resume_art_previous = None;
                 self.playlists.clear();
                 self.image_generation += 1;
                 self.warm_libraries.clear();

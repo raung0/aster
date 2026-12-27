@@ -248,14 +248,22 @@ fn controller_qr_opens_for_the_focused_address() {
 }
 
 #[test]
-fn forward_swipe_keeps_progress_when_opening_settings_or_details() {
-    for (from, to) in [(Page::Menu, Page::Settings), (Page::Grid, Page::Detail)] {
+fn forward_swipe_keeps_progress_when_opening_menu_submenus_or_details() {
+    for (from, to) in [
+        (Page::Menu, Page::Settings),
+        (Page::Menu, Page::ContinueWatching),
+        (Page::Grid, Page::Detail),
+    ] {
         let ctx = Context::default();
         let mut app = App::new(&ctx);
         app.page = from;
         app.items = vec![sample()];
         app.rebuild();
-        app.menu_index = app.libraries.len();
+        app.menu_index = app.libraries.len()
+            + MENU_SUBMENUS
+                .iter()
+                .position(|&(page, _)| page == to)
+                .unwrap_or(0);
 
         let input = RawInput {
             events: vec![Event::MouseWheel {
@@ -281,11 +289,14 @@ fn forward_swipe_keeps_progress_when_opening_settings_or_details() {
         }
         assert!(app.page == to && !app.forward_drag);
         assert_eq!(app.forward_preview.value, 0.);
-        if to == Page::Settings {
-            assert_eq!(app.settings_slide.value, displayed_on_release);
-            assert_eq!(app.settings_y.value, 1. - displayed_on_release);
-            assert_eq!(app.settings_slide.velocity, 0.);
-            assert_eq!(app.settings_y.velocity, -app.settings_slide.velocity);
+        if to.is_menu_submenu() {
+            assert_eq!(app.menu_submenu_slide.value, displayed_on_release);
+            assert_eq!(app.menu_submenu_y.value, 1. - displayed_on_release);
+            assert_eq!(app.menu_submenu_slide.velocity, 0.);
+            assert_eq!(
+                app.menu_submenu_y.velocity,
+                -app.menu_submenu_slide.velocity
+            );
         } else {
             assert_eq!(app.detail.value, displayed_on_release);
             assert_eq!(app.detail.velocity, 0.);
@@ -449,7 +460,7 @@ fn scrolling_submenu_is_clipped_to_its_sliding_viewport() {
                 .layer_painter(LayerId::background())
                 .with_clip_rect(viewport);
             let column = Rect::from_min_size(pos2(40., top), vec2(300., viewport.height()));
-            app.settings_column(
+            app.menu_column(
                 &painter,
                 column,
                 1.,
