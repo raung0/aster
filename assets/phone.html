@@ -12,6 +12,7 @@
     background: #000; color: #aaa; touch-action: none;
     overscroll-behavior: none; user-select: none; -webkit-user-select: none;
     -webkit-touch-callout: none;
+    -webkit-touch-callout: none;
   }
   #status { position: fixed; inset: auto 1rem 2rem; text-align: center; font: 1rem system-ui; }
   .touchpad-icon {
@@ -143,6 +144,9 @@
   let scrollAxis = null;
   let pinchCandidateSince = null;
   let tapEligible = false;
+  let holdTimer;
+  const holdDelay = 500;
+  const tapSlop = 6;
   let fullscreenTried = false;
   const touchOptions = { passive: false };
 
@@ -172,7 +176,17 @@
       startTime = performance.now();
       mode = null;
       tapEligible = true;
+      if (count === 1) {
+        holdTimer = setTimeout(() => {
+          if (fingers === 1 && tapEligible && !mode) {
+            mode = "ignore";
+            tapEligible = false;
+            queue({ type: "menu" });
+          }
+        }, holdDelay);
+      }
     }
+    if (count > 1) clearTimeout(holdTimer);
     fingers = Math.max(count, fingers);
     if (count === 2 && mode === "pan") {
       endMotion(false, event.timeStamp, false);
@@ -195,9 +209,12 @@
     if (!mode) {
       const travel = Math.hypot(point.x - origin.x, point.y - origin.y);
       const spread = Math.abs(point.span - origin.span);
-      if (Math.max(travel, spread) >= (fingers === 1 ? 3 : 6)) tapEligible = false;
+      if (Math.max(travel, spread) >= tapSlop) {
+        tapEligible = false;
+        clearTimeout(holdTimer);
+      }
       mode = fingers === 1
-        ? travel >= 3 ? "pan" : null
+        ? travel >= tapSlop ? "pan" : null
         : twoFingerGesture(point, event.timeStamp);
       if (!mode) return;
       tapEligible = false;
@@ -227,13 +244,14 @@
   function finish(event, cancelled) {
     event.preventDefault();
     if (fingers === 0) return;
+    clearTimeout(holdTimer);
     if (cancelled || event.touches.length < fingers) {
       endMotion(cancelled, event.timeStamp);
       if (mode || cancelled) mode = "ignore";
     }
     if (event.touches.length !== 0) return;
     if (!mode && tapEligible) {
-      const held = performance.now() - startTime >= 500;
+      const held = performance.now() - startTime >= holdDelay;
       queue({ type: fingers === 2 ? "two_finger_tap" : held ? "menu" : "select" });
       if (fingers === 1 && !held && !fullscreenTried && document.documentElement.requestFullscreen) {
         fullscreenTried = true;

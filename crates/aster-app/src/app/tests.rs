@@ -715,7 +715,7 @@ fn overview_two_finger_tap_opens_and_dismisses_row_actions() {
     app.page = Page::Overview;
     app.browsing = true;
     let row = Id::new("focused episode");
-    let target = (row, "episode-id".to_owned(), 40.);
+    let target = (row, "episode-id".to_owned(), 0);
     app.overview_row_targets.push(target.clone());
     ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<GestureFocus>(GestureFocus::id())
