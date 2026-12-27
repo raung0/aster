@@ -17,27 +17,23 @@ impl App {
             || (self.page == Page::Menu && from.is_menu_submenu())
         {
             self.page_scale.set(1.);
-            self.outgoing_scene.clear();
-            self.outgoing_textures.clear();
+            self.scenes.outgoing.clear();
             self.outgoing_back = None;
             return;
         }
         let forward = depth(self.page) > depth(from);
         if forward {
-            self.parent_scenes.push((
-                from,
-                self.last_scene.clone(),
-                self.last_scene_textures.clone(),
-            ));
-            if self.parent_scenes.len() > 8 {
-                self.parent_scenes.remove(0);
+            self.scenes.parents.push((from, self.scenes.last.clone()));
+            if self.scenes.parents.len() > 8 {
+                self.scenes.parents.remove(0);
             }
         } else if let Some(i) = self
-            .parent_scenes
+            .scenes
+            .parents
             .iter()
-            .rposition(|(page, _, _)| *page == self.page)
+            .rposition(|(page, _)| *page == self.page)
         {
-            self.parent_scenes.truncate(i);
+            self.scenes.parents.truncate(i);
         }
         // Grid/detail and filters share the live grid, not two page snapshots.
         if matches!(
@@ -58,18 +54,57 @@ impl App {
             }
             self.outgoing_back = None;
             self.page_scale.set(1.);
-            self.outgoing_scene.clear();
-            self.outgoing_textures.clear();
+            self.scenes.outgoing.clear();
             return;
         }
         self.page_forward = depth(self.page) > depth(from);
-        self.outgoing_page = from;
-        self.outgoing_scene = std::mem::take(&mut self.last_scene);
-        self.outgoing_textures = std::mem::take(&mut self.last_scene_textures);
+        self.scenes.outgoing_page = from;
+        self.scenes.outgoing = std::mem::take(&mut self.scenes.last);
         self.page_scale
             .set(self.outgoing_back.map_or(0., |(_, start)| start));
         self.page_scale.target = 1.;
     }
+    fn capture_scene(&mut self, ctx: &Context, layer: LayerId, scene_start: usize) {
+        self.scenes.last.clear();
+        ctx.graphics(|g| {
+            if let Some(list) = g.get(layer) {
+                self.scenes
+                    .last
+                    .shapes
+                    .extend(list.all_entries().skip(scene_start).cloned());
+            }
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, texture)) = &self.controller_qr {
+            self.scenes.last.textures.push(texture.clone());
+        }
+        self.scenes
+            .last
+            .textures
+            .extend(self.artwork.textures_used_at(self.clock));
+        self.scenes
+            .last
+            .textures
+            .extend(self.preview.iter().cloned());
+        self.scenes
+            .last
+            .textures
+            .extend(self.preview_previous.iter().cloned());
+        self.scenes.last.textures.extend(
+            self.scrub
+                .preview
+                .iter()
+                .map(|(_, texture)| texture.clone()),
+        );
+        if let Some(texture) = self
+            .player
+            .as_ref()
+            .and_then(|player| player.texture.clone())
+        {
+            self.scenes.last.textures.push(texture);
+        }
+    }
+
     fn animate(&mut self, ctx: &Context, dt: f32, screen: Rect) {
         self.detail.target = if matches!(self.page, Page::Detail | Page::Overview) {
             1.
@@ -110,7 +145,7 @@ impl App {
         }
         if self.page == Page::Playing {
             self.controls.target = if self.clock - self.last_touch < 3.5
-                || self.scrub_active
+                || self.scrub.active
                 || self.volume_active
                 || self.track_popup.is_some()
                 || self.player.as_ref().is_some_and(|p| p.paused)
@@ -239,23 +274,23 @@ impl eframe::App for App {
             }
         }
         self.clock += elapsed;
-        let old_scope = (self.page, self.keyboard);
+        let old_scope = (self.page, self.keyboard_state.visible);
         self.replies(ctx);
         self.controls_input(ctx, dt);
         #[cfg(not(target_arch = "wasm32"))]
         self.animate_controller_popup(dt);
         if self.page == Page::Playing
-            && self.scrub_active
-            && !self.scrub_pending
-            && self.clock - self.scrub_changed >= 0.12
+            && self.scrub.active
+            && !self.scrub.pending
+            && self.clock - self.scrub.changed >= 0.12
         {
-            let second = self.scrub_target.floor() as i64;
-            if self.scrub_requested != Some(second) {
+            let second = self.scrub.target.floor() as i64;
+            if self.scrub.requested != Some(second) {
                 if let (Some(api), Some(item)) = (self.session.clone(), self.playback_item.clone())
                 {
-                    self.scrub_requested = Some(second);
-                    self.scrub_pending = true;
-                    let generation = self.scrub_generation;
+                    self.scrub.requested = Some(second);
+                    self.scrub.pending = true;
+                    let generation = self.scrub.generation;
                     self.job(ctx, async move {
                         Reply::ScrubPreview(
                             generation,
@@ -275,14 +310,14 @@ impl eframe::App for App {
         if !self.forward_drag {
             self.forward_preview.update_slide(dt, 18.);
         }
-        if old_scope != (self.page, self.keyboard) {
+        if old_scope != (self.page, self.keyboard_state.visible) {
             ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
             self.focus_pan = Vec2::ZERO;
         }
         self.animate(ctx, dt, ctx.screen_rect());
-        self.keyboard_slide.target = if self.keyboard { 1. } else { 0. };
-        self.keyboard_slide.update_slide(dt, 18.);
-        if old_scope != (self.page, self.keyboard) {
+        self.keyboard_state.slide.target = if self.keyboard_state.visible { 1. } else { 0. };
+        self.keyboard_state.slide.update_slide(dt, 18.);
+        if old_scope != (self.page, self.keyboard_state.visible) {
             ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
         }
         if old_scope.0 != self.page {
@@ -320,8 +355,8 @@ impl eframe::App for App {
         self.menu_scroll.target = self.menu_index as f32;
         self.menu_scroll.update(dt, 18.);
         self.settings_scroll.update(dt, 18.);
-        self.resume_scroll.target = self.resume_index as f32;
-        self.resume_scroll.update(dt, 18.);
+        self.resume.scroll.target = self.resume.index as f32;
+        self.resume.scroll.update(dt, 18.);
         if self.language_menu.is_some() && self.language_child.is_none() {
             self.language_parent_scroll.target = self.language_index as f32;
         }
@@ -407,15 +442,19 @@ impl eframe::App for App {
             }
         }
         // Shared-grid transitions use the original live layout, not a second zoom.
-        if preview > 0. && self.page == Page::Detail && !self.keyboard {
+        if preview > 0. && self.page == Page::Detail && !self.keyboard_state.visible {
             self.detail.value = 1. - preview;
             self.detail.velocity = 0.;
         }
-        if preview > 0. && self.page == Page::Overview && !self.browsing && !self.keyboard {
+        if preview > 0.
+            && self.page == Page::Overview
+            && !self.browsing
+            && !self.keyboard_state.visible
+        {
             self.overview.value = 1. - preview;
             self.overview.velocity = 0.;
         }
-        if preview > 0. && self.page == Page::Filter && !self.keyboard {
+        if preview > 0. && self.page == Page::Filter && !self.keyboard_state.visible {
             self.sheet.value = 1. - preview;
             self.sheet.velocity = 0.;
         }
@@ -428,7 +467,7 @@ impl eframe::App for App {
             self.overview.velocity = self.forward_preview.velocity;
         }
         self.update_resume_art();
-        let drawn_scope = (self.page, self.keyboard);
+        let drawn_scope = (self.page, self.keyboard_state.visible);
         CentralPanel::default()
             .frame(Frame::NONE.fill(Color32::BLACK))
             .show(ctx, |ui| {
@@ -453,7 +492,7 @@ impl eframe::App for App {
                 ui.ctx().data_mut(|d| {
                     let key = GestureFocus::id();
                     let f = d.get_temp_mut_or_default::<GestureFocus>(key);
-                    f.enabled = !self.keyboard
+                    f.enabled = !self.keyboard_state.visible
                         && matches!(
                             self.page,
                             Page::Login
@@ -753,10 +792,12 @@ impl eframe::App for App {
                         input_text(
                             &field_painter,
                             rr.left_center() + vec2(20. * s, 0.),
-                            &self.keyboard_test,
+                            &self.keyboard_state.test_text,
                             26. * s,
                             1.,
-                            self.keyboard.then_some(self.caret),
+                            self.keyboard_state
+                                .visible
+                                .then_some(self.keyboard_state.caret),
                         );
                         if hit(ui, rr, "test-field").clicked() {
                             Action::Field(Field::Test)
@@ -766,14 +807,14 @@ impl eframe::App for App {
                     }
                     Page::Playing => self.playback(ui, &p, r, s),
                 };
-                if (self.keyboard || self.keyboard_slide.value > 0.001)
+                if (self.keyboard_state.visible || self.keyboard_state.slide.value > 0.001)
                     && matches!(self.page, Page::Login | Page::Filter | Page::KeyboardTest)
                 {
                     let focus = ui.ctx().data_mut(|d| {
                         let key = GestureFocus::id();
                         let f = d.get_temp_mut_or_default::<GestureFocus>(key);
-                        let saved = (!self.keyboard).then(|| f.clone());
-                        f.enabled = self.keyboard;
+                        let saved = (!self.keyboard_state.visible).then(|| f.clone());
+                        f.enabled = self.keyboard_state.visible;
                         saved
                     });
                     let k = self.keyboard(ui, &p, r, s);
@@ -786,7 +827,7 @@ impl eframe::App for App {
                     }
                 }
                 if !self.status.is_empty() && self.clock - self.status_at < 7. {
-                    let yy = if self.keyboard {
+                    let yy = if self.keyboard_state.visible {
                         r.bottom() - 300. * s
                     } else {
                         r.bottom() - 26. * s
@@ -798,54 +839,21 @@ impl eframe::App for App {
                     p.rect_filled(rr, 6., black(0.9));
                     centered(&p, rr, &self.status, 15. * s, white(0.95));
                 }
-                self.last_scene.clear();
-                ctx.graphics(|g| {
-                    if let Some(list) = g.get(layer) {
-                        self.last_scene
-                            .extend(list.all_entries().skip(scene_start).cloned());
-                    }
-                });
-                self.last_scene_textures.clear();
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some((_, texture)) = &self.controller_qr {
-                    self.last_scene_textures.push(texture.clone());
-                }
-                self.last_scene_textures.extend(
-                    self.textures
-                        .values()
-                        .filter(|(_, last_used)| *last_used == self.clock)
-                        .map(|(texture, _)| texture.clone()),
-                );
-                self.last_scene_textures
-                    .extend(self.preview.iter().cloned());
-                self.last_scene_textures
-                    .extend(self.preview_previous.iter().cloned());
-                self.last_scene_textures.extend(
-                    self.scrub_preview
-                        .iter()
-                        .map(|(_, texture)| texture.clone()),
-                );
-                if let Some(texture) = self
-                    .player
-                    .as_ref()
-                    .and_then(|player| player.texture.clone())
-                {
-                    self.last_scene_textures.push(texture);
-                }
+                self.capture_scene(ctx, layer, scene_start);
                 if progress < 0.999 {
                     if self.page_forward {
                         ctx.transform_layer_shapes(layer, scene_scale(viewport, scale));
                         self.paint_live_background(
                             &p,
                             viewport,
-                            self.outgoing_page,
+                            self.scenes.outgoing_page,
                             1. + 0.16 * progress,
                             1. - progress,
                         );
                         paint_scene(
                             &p,
                             viewport,
-                            &self.outgoing_scene,
+                            &self.scenes.outgoing.shapes,
                             1. + 0.16 * progress,
                             1. - progress,
                         );
@@ -859,11 +867,17 @@ impl eframe::App for App {
                         self.paint_live_background(
                             &p,
                             viewport,
-                            self.outgoing_page,
+                            self.scenes.outgoing_page,
                             1. - 0.16 * progress,
                             1.,
                         );
-                        paint_scene(&p, viewport, &self.outgoing_scene, 1. - 0.16 * progress, 1.);
+                        paint_scene(
+                            &p,
+                            viewport,
+                            &self.scenes.outgoing.shapes,
+                            1. - 0.16 * progress,
+                            1.,
+                        );
                         self.paint_live_background(
                             &p,
                             viewport,
@@ -874,16 +888,15 @@ impl eframe::App for App {
                         paint_scene(
                             &p,
                             viewport,
-                            &self.last_scene,
+                            &self.scenes.last.shapes,
                             1. + 0.16 * (1. - progress),
                             progress,
                         );
                     }
                 } else {
-                    self.outgoing_scene.clear();
-                    self.outgoing_textures.clear();
+                    self.scenes.outgoing.clear();
                     if preview > 0.001
-                        && !self.keyboard
+                        && !self.keyboard_state.visible
                         && !matches!(
                             self.page,
                             Page::Detail
@@ -895,14 +908,15 @@ impl eframe::App for App {
                         )
                     {
                         let parent = if self.page == Page::Grid && !self.back_visual_swipe {
-                            self.parent_scenes
+                            self.scenes
+                                .parents
                                 .iter()
                                 .rev()
-                                .find(|(page, _, _)| *page == Page::Menu)
+                                .find(|(page, _)| *page == Page::Menu)
                         } else {
-                            self.parent_scenes.last()
+                            self.scenes.parents.last()
                         };
-                        if let Some((page, scene, _)) = parent {
+                        if let Some((page, scene)) = parent {
                             ctx.transform_layer_shapes(
                                 layer,
                                 scene_scale(viewport, 1. - 0.16 * preview),
@@ -914,7 +928,13 @@ impl eframe::App for App {
                                 1. + 0.16 * (1. - preview),
                                 preview,
                             );
-                            paint_scene(&p, viewport, scene, 1. + 0.16 * (1. - preview), preview);
+                            paint_scene(
+                                &p,
+                                viewport,
+                                &scene.shapes,
+                                1. + 0.16 * (1. - preview),
+                                preview,
+                            );
                         }
                     }
                 }
@@ -937,7 +957,13 @@ impl eframe::App for App {
                         1. + 0.16 * t,
                         1. - t,
                     );
-                    paint_scene(&painter, viewport, &self.last_scene, 1. + 0.16 * t, 1. - t);
+                    paint_scene(
+                        &painter,
+                        viewport,
+                        &self.scenes.last.shapes,
+                        1. + 0.16 * t,
+                        1. - t,
+                    );
                 }
                 if self.settings_forward_swipe.is_none()
                     && self.settings_back_swipe.is_none()
@@ -959,7 +985,7 @@ impl eframe::App for App {
                     }
                     f.activate = false;
                 });
-                if drawn_scope != (self.page, self.keyboard) {
+                if drawn_scope != (self.page, self.keyboard_state.visible) {
                     ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
                     self.focus_pan = Vec2::ZERO;
                 }
@@ -978,11 +1004,11 @@ impl eframe::App for App {
             self.page_scale,
             self.back_preview,
             self.forward_preview,
-            self.keyboard_slide,
+            self.keyboard_state.slide,
             self.quit_slide,
             self.quit_scroll,
             self.menu_scroll,
-            self.resume_scroll,
+            self.resume.scroll,
             self.settings_scroll,
             self.menu_submenu_slide,
             self.menu_submenu_y,
@@ -997,7 +1023,7 @@ impl eframe::App for App {
         let spring_running = spring_running || self.controller_qr_slide.is_moving();
         if spring_running
             || self.gesture.needs_tick()
-            || drawn_scope != (self.page, self.keyboard)
+            || drawn_scope != (self.page, self.keyboard_state.visible)
             || has_constellation(self.page)
             || self.clock - self.filter_started < 0.35
         {
@@ -1010,11 +1036,42 @@ impl eframe::App for App {
         if self.page == Page::Playing && self.player.as_ref().is_some_and(|p| p.loaded) {
             ctx.request_repaint_after_secs((10.001 - (self.clock - self.report_at)).max(0.));
         }
-        if self.page == Page::Playing && self.scrub_active && !self.scrub_pending {
-            let remaining = 0.12 - (self.clock - self.scrub_changed);
+        if self.page == Page::Playing && self.scrub.active && !self.scrub.pending {
+            let remaining = 0.12 - (self.clock - self.scrub.changed);
             if remaining > 0. {
                 ctx.request_repaint_after_secs(remaining);
             }
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct SceneSnapshot {
+    shapes: Vec<epaint::ClippedShape>,
+    textures: Vec<TextureHandle>,
+}
+
+impl SceneSnapshot {
+    fn clear(&mut self) {
+        self.shapes.clear();
+        self.textures.clear();
+    }
+}
+
+pub(super) struct TransitionScenes {
+    parents: Vec<(Page, SceneSnapshot)>,
+    last: SceneSnapshot,
+    outgoing: SceneSnapshot,
+    outgoing_page: Page,
+}
+
+impl Default for TransitionScenes {
+    fn default() -> Self {
+        Self {
+            parents: Vec::new(),
+            last: SceneSnapshot::default(),
+            outgoing: SceneSnapshot::default(),
+            outgoing_page: Page::Login,
         }
     }
 }

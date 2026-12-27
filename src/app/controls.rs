@@ -3,7 +3,7 @@ use crate::input::{Direction, SwipeDirection, VerticalDirection};
 
 impl App {
     fn commit_gesture_back(&mut self, ctx: &Context, swipe: bool) {
-        if self.page == Page::Menu && !self.keyboard {
+        if self.page == Page::Menu && !self.keyboard_state.visible {
             self.quit_slide.value = self.back_preview.value;
             self.quit_slide.velocity = 0.;
             self.back_tracking = false;
@@ -14,10 +14,10 @@ impl App {
         self.back_commit = Some((swipe, self.back_preview.value));
         self.back_tracking = false;
         self.back_preview.set(0.);
-        if self.keyboard {
-            self.keyboard = false;
+        if self.keyboard_state.visible {
+            self.keyboard_state.visible = false;
         } else if !swipe && self.page == Page::Grid {
-            self.stack.clear();
+            self.library_history.clear();
             self.back(ctx);
             self.zoom.set(1.);
         } else {
@@ -39,19 +39,21 @@ impl App {
             return;
         }
         // Keyboard back is local: never start a parent-page preview.
-        if self.keyboard && g.local_back() {
+        if self.keyboard_state.visible && g.local_back() {
             self.back_tracking = false;
             self.back_swipe = false;
             self.back_preview.set(0.);
             self.back_commit = None;
             self.local_back_latched = g.swipe_active || g.active;
-            self.keyboard = false;
+            self.keyboard_state.visible = false;
             self.reset_keyboard();
             return;
         }
         // g.active also covers ordinary one-finger mouse motion. Only
         // suppress actual swipe/pinch input, not keyboard pointer movement.
-        if self.keyboard && (g.swipe_active || g.swipe_released || (g.zoom - 1.).abs() > 0.001) {
+        if self.keyboard_state.visible
+            && (g.swipe_active || g.swipe_released || (g.zoom - 1.).abs() > 0.001)
+        {
             return;
         }
         if self.page == Page::Menu && self.quit_open {
@@ -238,7 +240,7 @@ impl App {
         }
         // Player overlays consume back locally, never through page transitions.
         let player_overlay = self.page == Page::Playing
-            && (self.track_popup.is_some() || self.volume_active || self.scrub_active);
+            && (self.track_popup.is_some() || self.volume_active || self.scrub.active);
         if player_overlay && g.local_back() {
             self.back_tracking = false;
             self.back_swipe = false;
@@ -253,7 +255,7 @@ impl App {
             if self.overview_menu_drag.is_none()
                 && self.overview_menu_outgoing.is_none()
                 && !self.back_tracking
-                && !self.keyboard
+                && !self.keyboard_state.visible
                 && g.swipe_active
                 && (g.zoom - 1.).abs() <= 0.001
             {
@@ -308,7 +310,7 @@ impl App {
                 return;
             }
         }
-        let can_forward = !self.keyboard
+        let can_forward = !self.keyboard_state.visible
             && match self.page {
                 Page::Menu => true,
                 Page::Grid => !self.visible.is_empty(),
@@ -381,7 +383,7 @@ impl App {
             }
             return;
         }
-        let can_back = !player_overlay && (self.keyboard || self.page != Page::Login);
+        let can_back = !player_overlay && (self.keyboard_state.visible || self.page != Page::Login);
         // Escape/focus loss must always unwind a partially painted back transition.
         if self.back_tracking && (g.back || !nav.focused || !can_back) {
             self.back_tracking = false;
@@ -482,15 +484,15 @@ impl App {
             }
         }
         if g.back || (g.menu && !matches!(self.page, Page::Grid | Page::Filter | Page::Playing)) {
-            if self.keyboard {
-                self.keyboard = false;
+            if self.keyboard_state.visible {
+                self.keyboard_state.visible = false;
                 return;
             }
             self.back(ctx);
             return;
         }
         // Filter gestures use the opposite sign from the raw wheel delta.
-        if matches!(self.page, Page::Grid | Page::Filter) && !self.keyboard {
+        if matches!(self.page, Page::Grid | Page::Filter) && !self.keyboard_state.visible {
             let vertical = g.vertical(ctx.screen_rect().height() * 0.45, VerticalDirection::Down);
             if vertical.active && (self.sheet_drag || vertical.delta != 0.) {
                 if !self.sheet_drag {
@@ -595,7 +597,7 @@ impl App {
                     f.activate = generic && keyboard_enter;
                 }
             }
-            if generic && self.keyboard {
+            if generic && self.keyboard_state.visible {
                 // A hidden pointer integrates both axes without throwing away
                 // sub-key motion. Keep it across finger lifts and wide keys.
                 if let Some(bounds) = f.targets.iter().map(|(_, r)| *r).reduce(|a, b| a.union(b)) {
@@ -837,28 +839,29 @@ impl App {
                     }
                 } else if self.page == Page::ContinueWatching {
                     let next = if up || down {
-                        motion::wrap_selection(self.resume_index, step, self.resume_items.len())
+                        motion::wrap_selection(self.resume.index, step, self.resume.items.len())
                     } else {
-                        (self.resume_index as i32 + step)
-                            .clamp(0, self.resume_items.len().saturating_sub(1) as i32)
+                        (self.resume.index as i32 + step)
+                            .clamp(0, self.resume.items.len().saturating_sub(1) as i32)
                             as usize
                     };
-                    if self.resume_index.abs_diff(next) > 1 {
-                        let shift = next as f32 - self.resume_scroll.value;
+                    if self.resume.index.abs_diff(next) > 1 {
+                        let shift = next as f32 - self.resume.scroll.value;
                         for art in self
-                            .resume_art
+                            .resume
+                            .art
                             .iter_mut()
-                            .chain(self.resume_art_previous.iter_mut())
+                            .chain(self.resume.art_previous.iter_mut())
                         {
                             art.row += shift;
                         }
-                        self.resume_scroll.set(next as f32);
+                        self.resume.scroll.set(next as f32);
                     }
-                    self.resume_index = next;
+                    self.resume.index = next;
                     if enter {
-                        if let Some(item) = self.resume_items.get(self.resume_index).cloned() {
+                        if let Some(item) = self.resume.items.get(self.resume.index).cloned() {
                             self.begin_play(ctx, item, true);
-                        } else if self.resume_failed {
+                        } else if self.resume.failed {
                             self.refresh_resume_items(ctx);
                         }
                     }
@@ -948,35 +951,35 @@ impl App {
                                 .as_ref()
                                 .is_some_and(|p| p.duration.is_finite() && p.duration > 0.) =>
                             {
-                                if self.scrub_active {
+                                if self.scrub.active {
                                     self.finish_scrub(true);
                                 } else if let Some(p) = &mut self.player {
                                     let resume = !p.paused;
                                     if p.cmd(&["set", "pause", "yes"]).is_ok() {
                                         p.paused = true;
-                                        self.scrub_resume = resume;
-                                        self.scrub_active = true;
-                                        self.scrub_target = p.position.clamp(0., p.duration);
-                                        self.scrub_generation =
-                                            self.scrub_generation.wrapping_add(1);
-                                        self.scrub_requested = None;
-                                        self.scrub_preview = None;
-                                        self.scrub_changed = self.clock;
+                                        self.scrub.resume = resume;
+                                        self.scrub.active = true;
+                                        self.scrub.target = p.position.clamp(0., p.duration);
+                                        self.scrub.generation =
+                                            self.scrub.generation.wrapping_add(1);
+                                        self.scrub.requested = None;
+                                        self.scrub.preview = None;
+                                        self.scrub.changed = self.clock;
                                     }
                                 }
                             }
                             _ => {}
                         }
-                    } else if self.scrub_active {
+                    } else if self.scrub.active {
                         let dx = g.pan.x as f64;
                         let speed = dx.abs() / (dt as f64).max(0.008);
                         let gain = (speed / 250.).clamp(1., 12.);
                         let delta = dx * 0.12 * gain + 10. * (right as i32 - left as i32) as f64;
                         if delta != 0. {
                             if let Some(p) = &self.player {
-                                self.scrub_target =
-                                    (self.scrub_target + delta).clamp(0., p.duration.max(0.));
-                                self.scrub_changed = self.clock;
+                                self.scrub.target =
+                                    (self.scrub.target + delta).clamp(0., p.duration.max(0.));
+                                self.scrub.changed = self.clock;
                             }
                         }
                     } else {
@@ -1020,14 +1023,14 @@ impl App {
                             }
                         }
                     }
-                    if space && !self.scrub_active {
+                    if space && !self.scrub.active {
                         self.action(ctx, Action::Toggle);
                     }
                 }
             }
             _ => {}
         }
-        if self.keyboard {
+        if self.keyboard_state.visible {
             let events = ctx.input(|i| i.events.clone());
             for e in events {
                 match e {

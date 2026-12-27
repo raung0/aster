@@ -368,3 +368,38 @@ pub(super) fn tex_fit(p: &Painter, r: Rect, t: &TextureHandle, alpha: f32) {
         white(alpha),
     );
 }
+
+pub(super) fn watched_check(p: &Painter, center: Pos2, size: f32, alpha: f32) {
+    super::playback::lucide_player_icon(p, center, size, "check", white(alpha));
+}
+
+pub(super) fn resume_ring(
+    p: &Painter,
+    center: Pos2,
+    radius: f32,
+    item: &crate::jellyfin::Item,
+    alpha: f32,
+) {
+    let fraction = item
+        .run_time_ticks
+        .filter(|v| *v > 0 && item.user_data.playback_position_ticks > 0)
+        .map(|duration| item.user_data.playback_position_ticks as f32 / duration as f32)
+        .or_else(|| item.user_data.played_percentage.map(|v| v as f32 / 100.))
+        .unwrap_or(0.)
+        .clamp(0., 1.);
+    if fraction <= 0. {
+        return;
+    }
+    p.circle_stroke(center, radius, Stroke::new(1.5_f32, white(alpha * 0.35)));
+    let points = (0..=48)
+        .map(|i| {
+            let angle =
+                -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * fraction * i as f32 / 48.;
+            center + vec2(angle.cos(), angle.sin()) * radius
+        })
+        .collect::<Vec<_>>();
+    p.add(egui::Shape::line(
+        points,
+        Stroke::new(2.5_f32, white(alpha)),
+    ));
+}

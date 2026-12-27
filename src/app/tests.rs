@@ -112,8 +112,8 @@ fn filter_results_fit_above_the_sliding_keyboard() {
     let scale = rect.height() / 810.;
     let mut row_counts = Vec::new();
     for (open, slide) in [(false, 0.), (true, 0.5), (true, 1.), (false, 0.5)] {
-        app.keyboard = open;
-        app.keyboard_slide.set(slide);
+        app.keyboard_state.visible = open;
+        app.keyboard_state.slide.set(slide);
         let input = RawInput {
             screen_rect: Some(rect),
             ..Default::default()
@@ -403,10 +403,10 @@ fn keyboard_test_returns_to_developer_submenu() {
         ..Default::default()
     };
     let _ = ctx.run(input, |ctx| app.controls_input(ctx, 1. / 60.));
-    assert!(app.page == Page::KeyboardTest && app.keyboard);
+    assert!(app.page == Page::KeyboardTest && app.keyboard_state.visible);
 
     app.back(&ctx);
-    assert!(app.page == Page::KeyboardTest && !app.keyboard);
+    assert!(app.page == Page::KeyboardTest && !app.keyboard_state.visible);
     app.back(&ctx);
     assert!(app.page == Page::Settings && app.developer_open);
     app.back(&ctx);
@@ -687,7 +687,7 @@ fn returning_to_a_library_restores_the_title_and_its_detail_selection() {
 fn vertical_menu_navigation_wraps_at_both_ends() {
     let ctx = Context::default();
     let mut app = App::new(&ctx);
-    app.resume_items = vec![sample(); 3];
+    app.resume.items = vec![sample(); 3];
 
     for (page, last) in [
         (Page::Menu, MENU_SUBMENUS.len() - 1),
@@ -699,7 +699,7 @@ fn vertical_menu_navigation_wraps_at_both_ends() {
             let _ = ctx.run(menu_key(key), |ctx| app.controls_input(ctx, 1. / 60.));
             let index = match page {
                 Page::Menu => app.menu_index,
-                Page::ContinueWatching => app.resume_index,
+                Page::ContinueWatching => app.resume.index,
                 Page::Detail => app.detail_index,
                 _ => unreachable!(),
             };

@@ -136,8 +136,8 @@ impl App {
                 glow,
             );
         }
-        let pos = if self.scrub_active {
-            self.scrub_target
+        let pos = if self.scrub.active {
+            self.scrub.target
         } else {
             player.position
         };
@@ -158,7 +158,7 @@ impl App {
             Color32::from_rgb(207, 53, 50).gamma_multiply(a),
         );
         let thumb = pos2(progress.right(), track.center().y);
-        let thumb_radius = if self.scrub_active {
+        let thumb_radius = if self.scrub.active {
             8. * s
         } else if seek_focused {
             6. * s
@@ -176,7 +176,7 @@ impl App {
             }
         }
         p.circle_filled(thumb, thumb_radius, white(a));
-        if self.scrub_active {
+        if self.scrub.active {
             let w = (200. * s).min(r.width() - 24. * s).max(1.);
             let center = thumb.x.clamp(r.left() + w / 2., r.right() - w / 2.);
             let bottom = track.top() - 42. * s;
@@ -184,7 +184,7 @@ impl App {
                 Rect::from_center_size(pos2(center, bottom - 15. * s), vec2(w, 30. * s));
             p.rect_filled(time_rect, 5., black(0.9 * a));
             centered(p, time_rect, &clock_time(pos), 18. * s, white(a));
-            if let Some((second, texture)) = &self.scrub_preview {
+            if let Some((second, texture)) = &self.scrub.preview {
                 if (*second - pos.floor() as i64).abs() <= 2 {
                     let h = w * texture.size()[1] as f32 / texture.size()[0].max(1) as f32;
                     let rect = Rect::from_min_size(
@@ -511,8 +511,8 @@ impl App {
                 self.player_focus = 2;
                 self.track_popup = None;
                 self.volume_active = false;
-                self.scrub_active = false;
-                self.scrub_resume = false;
+                self.scrub.active = false;
+                self.scrub.resume = false;
                 self.page = Page::Playing;
                 self.playback_item = Some(item);
                 self.reported_start = false;
@@ -602,7 +602,7 @@ impl App {
                 .items
                 .iter_mut()
                 .chain(self.episodes.iter_mut())
-                .chain(self.resume_items.iter_mut())
+                .chain(self.resume.items.iter_mut())
                 .chain(self.selected.iter_mut())
             {
                 if x.id == id {
@@ -619,18 +619,18 @@ impl App {
         self.trailer_requested = true;
     }
     pub(super) fn finish_scrub(&mut self, commit: bool) {
-        if !self.scrub_active {
+        if !self.scrub.active {
             return;
         }
-        self.scrub_active = false;
-        self.scrub_generation = self.scrub_generation.wrapping_add(1);
-        self.scrub_preview = None;
+        self.scrub.active = false;
+        self.scrub.generation = self.scrub.generation.wrapping_add(1);
+        self.scrub.preview = None;
         if commit {
             if let Some(p) = &mut self.player {
-                p.seek(self.scrub_target);
+                p.seek(self.scrub.target);
             }
         }
-        if std::mem::take(&mut self.scrub_resume) {
+        if std::mem::take(&mut self.scrub.resume) {
             if let Some(p) = &mut self.player {
                 if p.cmd(&["set", "pause", "no"]).is_ok() {
                     p.paused = false;
@@ -638,5 +638,31 @@ impl App {
             }
         }
         self.playback_pan = Vec2::ZERO;
+    }
+}
+
+pub(super) struct ScrubState {
+    pub(super) active: bool,
+    pub(super) resume: bool,
+    pub(super) target: f64,
+    pub(super) generation: u64,
+    pub(super) pending: bool,
+    pub(super) requested: Option<i64>,
+    pub(super) preview: Option<(i64, TextureHandle)>,
+    pub(super) changed: f32,
+}
+
+impl Default for ScrubState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            resume: false,
+            target: 0.,
+            generation: 0,
+            pending: false,
+            requested: None,
+            preview: None,
+            changed: 0.,
+        }
     }
 }
