@@ -39,5 +39,5 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 
 
 [[bin]]
-name = "aster-jellyfin"
+name = "aster-app"
 path = "src/main.rs"

@@ -47,7 +47,7 @@ If you have Nix installed you can easily run the application with: `nix run gith
 You can build and run the project using the following command:
 
 ```sh
-cargo run --release --bin aster-jellyfin
+cargo run --release --bin aster-app
 ```
 
 ## Controls

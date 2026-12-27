@@ -39,7 +39,7 @@
           libraryPath = lib.makeLibraryPath graphics;
           mpvLibrary = "${lib.getLib mpv}/lib/${if linux then "libmpv.so.2" else "libmpv.2.dylib"}";
           package = pkgs.rustPlatform.buildRustPackage {
-            pname = "aster-jellyfin";
+            pname = "aster-app";
             version = "0.1.0";
 
             src = lib.fileset.toSource {
@@ -54,13 +54,13 @@
             # The packaged executable finds libmpv without depending on global
             # loader paths, and retains the user's optional custom override.
             postFixup = ''
-              wrapProgram "$out/bin/aster-jellyfin" \
+              wrapProgram "$out/bin/aster-app" \
                 --set-default ASTER_MPV_LIBRARY "${mpvLibrary}" ${lib.optionalString linux ''--prefix LD_LIBRARY_PATH : "${libraryPath}"''}
             '';
 
             meta = {
               description = "Native trackpad-first fullscreen Jellyfin client";
-              mainProgram = "aster-jellyfin";
+              mainProgram = "aster-app";
               platforms = systems;
             };
           };
@@ -111,13 +111,13 @@
     in {
       packages = forAllSystems (system: {
         default = bySystem.${system}.package;
-        aster-jellyfin = bySystem.${system}.package;
+        aster-app = bySystem.${system}.package;
         wasm = bySystem.${system}.wasm;
       });
       apps = forAllSystems (system: {
         default = {
           type = "app";
-          program = "${bySystem.${system}.package}/bin/aster-jellyfin";
+          program = "${bySystem.${system}.package}/bin/aster-app";
         };
       });
       devShells = forAllSystems (system: {
