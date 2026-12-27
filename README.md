@@ -34,15 +34,15 @@ credits](https://peach.blender.org/).
 
 If you have Nix installed you can easily run the application with: `nix run github:raung0/aster`.
 
-### Build from source
+## Build from source
 
-#### Requirements
+### Requirements
 
 - Rust 1.88 or newer
 - libmpv 0.35 or newer
 - X11, Wayland, and xkbcommon development libraries on linux
 
-#### Build
+### Build
 
 You can build and run the project using the following command:
 
@@ -62,8 +62,8 @@ and scan the QR code or open the displayed URL on your phone.
 
 An experimental web build is also available for browsers supporting WebAssembly.
 Set `url.txt` to the Jellyfin server URL, install the `wasm32-unknown-unknown`
-Rust target and [Trunk](https://trunkrs.dev/), then run `trunk serve`. Make sure
-CORS and network configuration are set correctly.
+Rust target and [Trunk](https://trunk-rs.github.io/trunk/), then run `trunk
+serve`. Make sure CORS and network configuration are set correctly.
 
 ## License
 
