@@ -322,7 +322,7 @@ impl eframe::App for App {
         self.settings_scroll.update(dt, 18.);
         self.resume_scroll.target = self.resume_index as f32;
         self.resume_scroll.update(dt, 18.);
-        if self.language_menu.is_some() && !self.language_add && !self.language_remove {
+        if self.language_menu.is_some() && self.language_child.is_none() {
             self.language_parent_scroll.target = self.language_index as f32;
         }
         self.language_parent_scroll.update(dt, 18.);
@@ -338,13 +338,13 @@ impl eframe::App for App {
         self.language_slide.target = if submenu_open { 1. } else { 0. };
         let dragging_child = (self.settings_forward_swipe.is_some()
             && self.language_menu.is_some())
-            || (self.settings_back_swipe.is_some() && (self.language_add || self.language_remove));
+            || (self.settings_back_swipe.is_some() && (self.language_child.is_some()));
         let dragging_submenu =
             self.settings_forward_swipe.is_some() || self.settings_back_swipe.is_some();
         if !dragging_submenu || dragging_child {
             self.language_slide.update_slide(dt, 16.);
         }
-        self.language_child_slide.target = if self.language_add || self.language_remove {
+        self.language_child_slide.target = if self.language_child.is_some() {
             1.
         } else {
             0.
@@ -507,13 +507,12 @@ impl eframe::App for App {
                         let gap = 24. * s;
                         if let Some(sub) = self.language_menu {
                             self.language_exit_rows = self.language_rows(sub);
-                            self.language_exit_index = if self.language_add || self.language_remove
-                            {
+                            self.language_exit_index = if self.language_child.is_some() {
                                 self.language_focus[sub as usize]
                             } else {
                                 self.language_index
                             };
-                            if self.language_add || self.language_remove {
+                            if self.language_child.is_some() {
                                 self.language_child_exit_rows = self.language_child_rows(sub);
                                 self.language_child_exit_index = self.language_index;
                                 self.language_child_exit_scroll = self.language_scroll.value;
@@ -579,7 +578,7 @@ impl eframe::App for App {
                             )));
                             let result = self.settings(ui, &painter, panel, s);
                             if submenu_open || l > 0.001 {
-                                let child = self.language_add || self.language_remove;
+                                let child = self.language_child.is_some();
                                 let index = self.language_exit_index;
                                 let scroll = if self.language_menu.is_none()
                                     && self.settings_forward_swipe.is_some()

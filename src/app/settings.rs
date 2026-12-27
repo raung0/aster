@@ -8,16 +8,10 @@ impl App {
         }
     }
     pub(super) fn close_language_menu(&mut self) {
-        if self.language_remove {
-            self.language_remove = false;
+        if self.language_child.take().is_some() {
             self.language_index = self.language_focus[self.language_menu.unwrap_or(false) as usize];
-        } else if self.language_add {
-            self.language_add = false;
-            self.language_index = self.language_focus[self.language_menu.unwrap_or(false) as usize];
-        } else {
-            if let Some(sub) = self.language_menu.take() {
-                self.language_focus[sub as usize] = self.language_index;
-            }
+        } else if let Some(sub) = self.language_menu.take() {
+            self.language_focus[sub as usize] = self.language_index;
         }
         self.language_hold = None;
         self.language_drag = false;
@@ -34,8 +28,13 @@ impl App {
     pub(super) fn open_language_child(&mut self, sub: bool) {
         let k = sub as usize;
         self.language_focus[k] = self.language_index;
-        self.language_add = self.language_index == self.language_priorities[k].len();
-        self.language_remove = !self.language_add;
+        self.language_child = Some(
+            if self.language_index == self.language_priorities[k].len() {
+                LanguageChild::Add
+            } else {
+                LanguageChild::Remove
+            },
+        );
         self.language_index = 0;
         self.language_parent_scroll.target = self.language_focus[k] as f32;
         self.language_scroll.set(0.);
@@ -43,36 +42,34 @@ impl App {
         self.language_drag = false;
         self.language_delta = 0.;
     }
-    pub(super) fn language_input(&mut self, ctx: &Context, pan: f32) {
+    pub(super) fn language_input(&mut self, g: &input::Gestures) {
         let Some(sub) = self.language_menu else {
             return;
         };
         let k = sub as usize;
-        let (pressed, held, released, enter, up, down, now) = ctx.input(|i| {
-            (
-                i.pointer.button_pressed(PointerButton::Primary),
-                i.pointer.button_down(PointerButton::Primary),
-                i.pointer.button_released(PointerButton::Primary),
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-                i.time,
-            )
-        });
+        let nav = g.navigation;
+        let (pressed, held, released, enter, up, down, now) = (
+            nav.pointer_pressed,
+            nav.pointer_held,
+            nav.pointer_released,
+            nav.enter,
+            nav.directional(input::Direction::Up).active,
+            nav.directional(input::Direction::Down).active,
+            nav.time,
+        );
         let n = self.language_priorities[k].len();
         if pressed {
             self.language_hold = Some(now);
             self.language_drag = false;
         }
         if held
-            && !self.language_add
-            && !self.language_remove
+            && self.language_child.is_none()
             && self.language_index < n
             && self.language_hold.is_some_and(|t| now - t >= 0.25)
         {
             self.language_drag = true;
         }
-        self.language_delta += pan
+        self.language_delta += g.pan.y
             + if up {
                 -35.
             } else if down {
@@ -80,16 +77,15 @@ impl App {
             } else {
                 0.
             };
-        let count = if self.language_remove {
+        let count = if self.language_child == Some(LanguageChild::Remove) {
             2
-        } else if self.language_add {
+        } else if self.language_child == Some(LanguageChild::Add) {
             self.language_choices(sub).len() + 1
         } else {
             n + 1
         };
-        if self.language_delta.abs() >= 30. {
-            let dir = self.language_delta.signum() as i32;
-            self.language_delta = 0.;
+        let dir = input::Navigation::motion_step(&mut self.language_delta, 30.);
+        if dir != 0 {
             let next = if self.language_drag {
                 self.language_index
                     .saturating_add_signed(dir as isize)
@@ -108,20 +104,20 @@ impl App {
             self.language_index = next;
         }
         if enter || (released && self.language_hold.is_some() && !self.language_drag) {
-            if self.language_remove {
+            if self.language_child == Some(LanguageChild::Remove) {
                 let old = self.language_focus[k];
                 if self.language_index == 0 && old < n {
                     self.language_priorities[k].remove(old);
                     self.save_languages();
                 }
-                self.language_remove = false;
+                self.language_child = None;
                 self.language_index = old.min(self.language_priorities[k].len());
-            } else if self.language_add {
+            } else if self.language_child == Some(LanguageChild::Add) {
                 if let Some(code) = self.language_choices(sub).get(self.language_index).cloned() {
                     self.language_priorities[k].push(code);
                     self.save_languages();
                 }
-                self.language_add = false;
+                self.language_child = None;
                 self.language_index = self.language_priorities[k].len().saturating_sub(1);
             } else {
                 self.open_language_child(sub);
@@ -131,7 +127,7 @@ impl App {
             self.language_hold = None;
             self.language_drag = false;
         }
-        if self.language_add || self.language_remove {
+        if self.language_child.is_some() {
             self.language_scroll.target = self.language_index as f32;
         } else {
             self.language_parent_scroll.target = self.language_index as f32;
@@ -159,7 +155,7 @@ impl App {
         rows
     }
     pub(super) fn language_child_rows(&self, sub: bool) -> Vec<String> {
-        if self.language_remove {
+        if self.language_child == Some(LanguageChild::Remove) {
             vec!["remove".into(), "cancel".into()]
         } else {
             let mut rows = self.language_choices(sub);
@@ -338,26 +334,18 @@ impl App {
         }
     }
 
-    pub(super) fn controller_input(&mut self, ctx: &Context, pan: f32) {
+    pub(super) fn controller_input(&mut self, ctx: &Context, g: &input::Gestures) {
         if self.controller_urls.is_empty() {
             return;
         }
-        let (up, down, select) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::Enter) || i.pointer.button_pressed(PointerButton::Primary),
-            )
-        });
-        self.language_delta += pan;
-        let step = i32::from(down) - i32::from(up);
-        let step = if step == 0 && self.language_delta.abs() >= 30. {
-            self.language_delta.signum() as i32
-        } else {
-            step
-        };
+        let nav = g.navigation;
+        let (up, down, select) = (
+            nav.directional(input::Direction::Up).active,
+            nav.directional(input::Direction::Down).active,
+            nav.activate,
+        );
+        let step = nav.step(&mut self.language_delta, g.pan.y, 30.);
         if step != 0 {
-            self.language_delta = 0.;
             self.controller_selected = if up || down {
                 motion::wrap_selection(self.controller_selected, step, self.controller_urls.len())
             } else {

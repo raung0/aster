@@ -179,6 +179,12 @@ enum Action {
 }
 type TrackPopup = (bool, usize, Vec<(String, String, bool)>);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LanguageChild {
+    Add,
+    Remove,
+}
+
 #[derive(Clone, Copy)]
 struct OverviewMenu {
     browsing: bool,
@@ -310,8 +316,7 @@ pub(crate) struct App {
     settings_scroll: Spring,
     settings_selection: Option<Id>,
     language_menu: Option<bool>,
-    language_add: bool,
-    language_remove: bool,
+    language_child: Option<LanguageChild>,
     language_index: usize,
     language_focus: [usize; 2],
     language_scroll: Spring,
@@ -552,8 +557,7 @@ impl App {
             settings_scroll: Spring::new(1.),
             settings_selection: None,
             language_menu: None,
-            language_add: false,
-            language_remove: false,
+            language_child: None,
             language_index: 0,
             language_focus: [0; 2],
             language_scroll: Spring::new(0.),

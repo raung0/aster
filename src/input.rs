@@ -2,7 +2,9 @@ use eframe::egui::{self, Vec2};
 /// egui-winit handles native wheel phases/pixel deltas and native pinch events
 /// exposed by winit. The fallback is a short inactivity timeout where no phase
 /// is forwarded (notably mouse wheels and several Linux compositors).
+#[derive(Default)]
 pub struct Gestures {
+    pub navigation: Navigation,
     pub pan: Vec2,
     pub zoom: f32,
     pub active: bool,
@@ -22,6 +24,206 @@ pub struct Gestures {
     pub sheet_delta: f32,
     pub sheet_active: bool,
     pub sheet_released: bool,
+}
+
+/// Input actions from physical or remote keyboards and pointer buttons.
+/// Directional keys produce completed normalized gesture samples.
+#[derive(Clone, Copy, Default)]
+pub struct Navigation {
+    /// Directional input expressed in normalized selection steps.
+    pub direction: Vec2,
+    pub activate: bool,
+    pub enter: bool,
+    pub enter_once: bool,
+    pub back_once: bool,
+    pub space: bool,
+    pub pointer_pressed: bool,
+    pub pointer_held: bool,
+    pub pointer_released: bool,
+    pub any_pointer_pressed: bool,
+    pub focused: bool,
+    pub time: f64,
+    pub number: Option<u8>,
+}
+
+impl Navigation {
+    pub fn directional(self, direction: Direction) -> TransitionGesture {
+        let delta = self.direction.dot(direction.vector()).max(0.);
+        TransitionGesture {
+            delta,
+            velocity: None,
+            active: delta > 0.,
+            released: delta > 0.,
+            cancelled: false,
+        }
+    }
+
+    pub fn vertical_step(self) -> i32 {
+        self.direction.y as i32
+    }
+
+    /// Accumulate continuous movement until it selects a direction. A discrete
+    /// directional action takes priority and consumes any partial movement.
+    pub fn step(self, accumulated: &mut f32, delta: f32, threshold: f32) -> i32 {
+        *accumulated += delta;
+        let down = self.directional(Direction::Down);
+        let up = self.directional(Direction::Up);
+        let keys = down.progress(0.) as i32 - up.progress(0.) as i32;
+        if down.released || up.released {
+            *accumulated = 0.;
+            keys
+        } else {
+            Self::motion_step(accumulated, threshold)
+        }
+    }
+
+    pub fn motion_step(accumulated: &mut f32, threshold: f32) -> i32 {
+        if accumulated.abs() >= threshold {
+            let step = accumulated.signum() as i32;
+            *accumulated = 0.;
+            step
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Direction {
+    fn vector(self) -> Vec2 {
+        match self {
+            Self::Up => Vec2::new(0., -1.),
+            Self::Down => Vec2::new(0., 1.),
+            Self::Left => Vec2::new(-1., 0.),
+            Self::Right => Vec2::new(1., 0.),
+        }
+    }
+}
+
+/// A directional view of a horizontal two-finger gesture. Progress belongs
+/// to the consumer because a gesture can start partway through a transition.
+#[derive(Clone, Copy)]
+pub enum SwipeDirection {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy)]
+pub enum VerticalDirection {
+    Up,
+    Down,
+}
+
+/// A normalized gesture sample. `delta` and `velocity` use the same units as
+/// progress: one unit traverses the whole transition.
+#[derive(Clone, Copy, Debug)]
+pub struct TransitionGesture {
+    pub delta: f32,
+    pub velocity: Option<f32>,
+    pub active: bool,
+    pub released: bool,
+    pub cancelled: bool,
+}
+
+impl TransitionGesture {
+    pub fn progress(self, t: f32) -> f32 {
+        (t + self.delta).clamp(0., 1.)
+    }
+
+    pub fn velocity(self, previous: f32, dt: f32) -> f32 {
+        let weight = 1. - (-dt.max(0.001) / 0.035).exp();
+        self.velocity
+            .unwrap_or(previous + (self.delta / dt.max(0.008) - previous) * weight)
+            .clamp(-5., 5.)
+    }
+
+    pub fn committed(self, t: f32, velocity: f32) -> bool {
+        self.released && !self.cancelled && crate::motion::back_should_commit(t, velocity)
+    }
+}
+
+impl Gestures {
+    pub fn swipe_started(&self, direction: SwipeDirection) -> bool {
+        self.swipe_active && self.swipe_delta * direction.sign() > 0.
+    }
+
+    pub fn local_back(&self) -> bool {
+        self.back
+            || self.menu
+            || self.swipe_started(SwipeDirection::Right)
+            || (self.active && self.zoom < 0.999)
+    }
+
+    pub fn horizontal(&self, direction: SwipeDirection) -> TransitionGesture {
+        TransitionGesture {
+            delta: self.swipe_delta * direction.sign(),
+            velocity: Some(self.swipe_velocity * direction.sign()),
+            active: self.swipe_active,
+            released: self.swipe_released,
+            cancelled: self.swipe_cancelled,
+        }
+    }
+
+    pub fn vertical(&self, distance: f32, direction: VerticalDirection) -> TransitionGesture {
+        let distance = distance.max(1.);
+        let sign = match direction {
+            VerticalDirection::Up => -1.,
+            VerticalDirection::Down => 1.,
+        };
+        TransitionGesture {
+            delta: sign * self.sheet_delta / distance,
+            velocity: self.sheet_velocity.map(|v| sign * v / distance),
+            active: self.sheet_active,
+            released: self.sheet_released,
+            cancelled: self.swipe_cancelled,
+        }
+    }
+
+    pub fn pinch_back(&self) -> TransitionGesture {
+        TransitionGesture {
+            delta: -self.zoom.ln() / 0.24,
+            velocity: self.pinch_velocity.map(|v| -v / 0.24),
+            active: self.active,
+            released: self.released,
+            cancelled: self.pinch_cancelled,
+        }
+    }
+
+    pub fn swipe_progress(&self, progress: f32, direction: SwipeDirection) -> f32 {
+        self.horizontal(direction).progress(progress)
+    }
+
+    pub fn swipe_velocity(&self, direction: SwipeDirection) -> f32 {
+        self.horizontal(direction).velocity.unwrap().clamp(-5., 5.)
+    }
+
+    pub fn swipe_finished(&self, focused: bool) -> bool {
+        self.swipe_released || !self.swipe_active || self.back || !focused
+    }
+
+    pub fn swipe_committed(&self, progress: f32, direction: SwipeDirection, focused: bool) -> bool {
+        !self.back
+            && focused
+            && self
+                .horizontal(direction)
+                .committed(progress, self.swipe_velocity(direction))
+    }
+}
+
+impl SwipeDirection {
+    fn sign(self) -> f32 {
+        match self {
+            Self::Left => -1.,
+            Self::Right => 1.,
+        }
+    }
 }
 pub struct Adapter {
     idle: f32,
@@ -96,6 +298,44 @@ impl Adapter {
     }
 
     pub fn read(&mut self, ctx: &egui::Context, dt: f32) -> Gestures {
+        let navigation = ctx.input(|i| {
+            let once = |key| {
+                i.events.iter().any(|event| {
+                    matches!(event,
+                egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)
+                })
+            };
+            let pointer_pressed = i.pointer.button_pressed(egui::PointerButton::Primary);
+            let enter = i.key_pressed(egui::Key::Enter);
+            Navigation {
+                direction: Vec2::new(
+                    i32::from(i.key_pressed(egui::Key::ArrowRight)) as f32
+                        - i32::from(i.key_pressed(egui::Key::ArrowLeft)) as f32,
+                    i32::from(i.key_pressed(egui::Key::ArrowDown)) as f32
+                        - i32::from(i.key_pressed(egui::Key::ArrowUp)) as f32,
+                ),
+                activate: enter || pointer_pressed,
+                enter,
+                enter_once: once(egui::Key::Enter),
+                back_once: once(egui::Key::Escape) || once(egui::Key::Backspace),
+                space: i.key_pressed(egui::Key::Space),
+                pointer_pressed,
+                pointer_held: i.pointer.button_down(egui::PointerButton::Primary),
+                pointer_released: i.pointer.button_released(egui::PointerButton::Primary),
+                any_pointer_pressed: i.pointer.any_pressed(),
+                focused: i.focused,
+                time: i.time,
+                number: if i.key_pressed(egui::Key::Num3) {
+                    Some(3)
+                } else if i.key_pressed(egui::Key::Num1) {
+                    Some(1)
+                } else if i.key_pressed(egui::Key::Num2) {
+                    Some(2)
+                } else {
+                    None
+                },
+            }
+        });
         let (zoom, menu, back, motion, wheel) = ctx.input(|i| {
             let zoom = i.zoom_delta();
             (
@@ -249,6 +489,7 @@ impl Adapter {
             self.moving = false;
         }
         let gestures = Gestures {
+            navigation,
             pan,
             zoom,
             active: self.moving,
@@ -459,5 +700,68 @@ fn native_phases() -> (Phase, Phase) {
     #[cfg(not(target_os = "macos"))]
     {
         (Phase::default(), Phase::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transition_samples_normalize_direction_distance_and_release() {
+        let g = Gestures {
+            zoom: 1.,
+            swipe_delta: -0.3,
+            swipe_velocity: -1.,
+            swipe_released: true,
+            sheet_delta: 100.,
+            sheet_velocity: Some(200.),
+            sheet_released: true,
+            ..Default::default()
+        };
+        let left = g.horizontal(SwipeDirection::Left);
+        assert!((left.progress(0.3) - 0.6).abs() < 0.0001);
+        assert!(left.committed(0.4, left.velocity(0., 0.016)));
+        assert_eq!(g.horizontal(SwipeDirection::Right).progress(0.1), 0.);
+        let vertical = g.vertical(200., VerticalDirection::Down);
+        assert_eq!(vertical.progress(0.25), 0.75);
+        assert_eq!(vertical.velocity(0., 0.016), 1.);
+        assert_eq!(g.vertical(200., VerticalDirection::Up).progress(0.75), 0.25);
+        assert!(!TransitionGesture {
+            cancelled: true,
+            ..left
+        }
+        .committed(1., 1.));
+    }
+
+    #[test]
+    fn pinch_progress_and_velocity_use_the_same_scale() {
+        let g = Gestures {
+            zoom: (-0.12_f32).exp(),
+            pinch_velocity: Some(-0.24),
+            ..Default::default()
+        };
+        let pinch = g.pinch_back();
+        assert!((pinch.progress(0.) - 0.5).abs() < 0.0001);
+        assert_eq!(pinch.velocity(0., 0.016), 1.);
+    }
+
+    #[test]
+    fn directional_actions_and_motion_share_selection() {
+        let mut accumulated = 0.;
+        let motion = Navigation::default();
+        assert_eq!(motion.step(&mut accumulated, 15., 30.), 0);
+        assert_eq!(motion.step(&mut accumulated, 15., 30.), 1);
+        assert_eq!(accumulated, 0.);
+        let up = Navigation {
+            direction: Vec2::new(0., -1.),
+            ..Default::default()
+        };
+        let sample = up.directional(Direction::Up);
+        assert!(sample.released);
+        assert_eq!(sample.progress(0.), 1.);
+        assert!(sample.committed(sample.progress(0.), 0.));
+        assert_eq!(up.step(&mut accumulated, 10., 30.), -1);
+        assert_eq!(accumulated, 0.);
     }
 }
