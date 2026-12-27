@@ -191,8 +191,40 @@ impl App {
             black(0.),
             true,
         );
+        if !self.browsing && self.overview_menu_outgoing.is_none() {
+            ui.ctx().data_mut(|d| {
+                let focus = d.get_temp_mut_or_default::<GestureFocus>(GestureFocus::id());
+                if focus.enabled && focus.selected.is_none() {
+                    focus.selected = Some(ui.id().with(("overview", 0)));
+                }
+            });
+        }
         let mut menu = self.overview_menu(ui.ctx());
-        let controls = r.translate(vec2(-r.width() * (1. - t), 0.));
+        let scroll_id = ui.id().with("overview-description-scroll");
+        let mut scroll = ui
+            .ctx()
+            .data(|d| d.get_temp::<f32>(scroll_id).unwrap_or(0.));
+        if self.expanded {
+            let description = item
+                .overview
+                .as_deref()
+                .unwrap_or("No description available.");
+            let description_height = p
+                .layout(
+                    description.to_owned(),
+                    FontId::proportional(18. * s),
+                    Color32::WHITE,
+                    r.width() * 0.57,
+                )
+                .size()
+                .y;
+            let max_scroll = (description_height + 320. * s - r.height()).max(0.);
+            scroll = (scroll - ui.input(|input| input.raw_scroll_delta.y)).clamp(0., max_scroll);
+        } else {
+            scroll = 0.;
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll));
+        let controls = r.translate(vec2(-r.width() * (1. - t), -scroll));
         let (start, header_action) = self.overview_header(ui, p, controls, s, t, &item);
         let actions_clip = p.clip_rect().intersect(Rect::from_min_max(
             pos2(p.clip_rect().left(), start),
@@ -291,11 +323,7 @@ impl App {
         let font = FontId::proportional(18. * s);
         let color = white(t * 0.68);
         let full = p.layout(desc.to_owned(), font.clone(), color, w);
-        let limit = if self.expanded {
-            (r.height() * 0.38).max(23. * s)
-        } else {
-            69. * s
-        };
+        let limit = 69. * s;
         let needs_toggle = full.size().y > 69. * s;
         let mut height = full.size().y;
         if needs_toggle {
@@ -314,11 +342,15 @@ impl App {
             ends.push(desc.len());
             let mut lo = 0;
             let mut hi = ends.len();
-            let mut best = p.layout(String::new(), font.clone(), color, w);
-            while lo < hi {
+            let mut best = if self.expanded {
+                full.clone()
+            } else {
+                p.layout("…".to_owned(), font.clone(), color, w)
+            };
+            while !self.expanded && lo < hi {
                 let mid = (lo + hi) / 2;
                 let prefix = desc[..ends[mid]].trim_end();
-                let candidate = p.layout(prefix.to_owned(), font.clone(), color, w);
+                let candidate = p.layout(format!("{prefix}…"), font.clone(), color, w);
                 if candidate.size().y <= limit {
                     lo = mid + 1;
                 } else {
@@ -326,7 +358,12 @@ impl App {
                 }
             }
             for &end in ends[..lo].iter().rev() {
-                let candidate = p.layout(desc[..end].trim_end().to_owned(), font.clone(), color, w);
+                let candidate = p.layout(
+                    format!("{}…", desc[..end].trim_end()),
+                    font.clone(),
+                    color,
+                    w,
+                );
                 let right = candidate.rows.last().map_or(0., |row| row.rect.right());
                 if right + gap + suffix.size().x <= w {
                     best = candidate;
@@ -334,10 +371,14 @@ impl App {
                 }
             }
             let last = best.rows.last().map(|row| row.rect);
-            let anchor = pos2(
-                x + last.map_or(0., |rr| rr.right() + gap),
-                start + last.map_or(suffix.size().y * 0.5, |rr| rr.center().y),
-            );
+            let anchor = if last.is_none_or(|rr| rr.right() + gap + suffix.size().x <= w) {
+                pos2(
+                    x + last.map_or(0., |rr| rr.right() + gap),
+                    start + last.map_or(suffix.size().y * 0.5, |rr| rr.center().y),
+                )
+            } else {
+                pos2(x, start + best.size().y + suffix.size().y * 0.5)
+            };
             height = best.size().y.max(anchor.y - start + suffix.size().y * 0.5);
             p.galley(pos2(x, start), best, color);
             let rr = Rect::from_min_size(anchor - vec2(0., suffix.size().y * 0.5), suffix.size());
