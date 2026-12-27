@@ -1,43 +1,9 @@
 //! Overview screen layout and its scrolling, fading item lists.
 
 use super::{
-    paint::{menu_list_window, resume_ring, watched_check},
+    paint::{list_fade, menu_list_offset, menu_list_window, resume_ring, watched_check},
     *,
 };
-
-fn list_fade(
-    p: &Painter,
-    top: f32,
-    bottom: f32,
-    fade: f32,
-    upper: bool,
-    lower: bool,
-    mut draw: impl FnMut(&Painter, f32),
-) {
-    // Clip successive horizontal strips with increasing opacity to fade only
-    // the rows that cross the top or bottom edge of the scrolling viewport.
-    let fade = fade.min((bottom - top).max(0.) * 0.5);
-    let clip = p.clip_rect();
-    let center_top = top + if upper { fade } else { 0. };
-    let center_bottom = bottom - if lower { fade } else { 0. };
-    let strip = |y0: f32, y1: f32| {
-        p.with_clip_rect(clip.intersect(Rect::from_min_max(
-            pos2(clip.left(), y0),
-            pos2(clip.right(), y1),
-        )))
-    };
-    draw(&strip(center_top, center_bottom), 1.);
-    for i in 0..12 {
-        let a = i as f32 / 12.;
-        let b = (i + 1) as f32 / 12.;
-        if upper {
-            draw(&strip(top + fade * a, top + fade * b), (a + b) * 0.5);
-        }
-        if lower {
-            draw(&strip(bottom - fade * b, bottom - fade * a), (a + b) * 0.5);
-        }
-    }
-}
 
 impl App {
     pub(super) fn overview_menu(&self, ctx: &Context) -> OverviewMenu {
@@ -521,9 +487,7 @@ impl App {
             let count = (available / step).floor().max(1.) as usize;
             menu.offset = menu_list_window(ui, "episode", entries.len(), count, menu.offset);
             let last_offset = entries.len().saturating_sub(count) as f32;
-            let visual_offset =
-                ui.ctx()
-                    .animate_value_with_time(scroll_id, menu.offset as f32, 0.18);
+            let visual_offset = menu_list_offset(ui, scroll_id, menu.offset);
             let expanded_menu = self
                 .overview_row_menu
                 .as_ref()
@@ -547,11 +511,13 @@ impl App {
                     (*index, height, full_height * slide, reveal)
                 });
             let list_bottom = start + viewport_height;
+            let first = (visual_offset.floor().max(0.) as usize).min(menu.offset);
+            let end = (visual_offset.ceil() as usize + count + 1).max(menu.offset + count);
             for (i, (name, action)) in entries
                 .into_iter()
                 .enumerate()
-                .skip(menu.offset)
-                .take(count)
+                .skip(first)
+                .take(end - first)
             {
                 let pushed_down = if i > expanded_index { panel_height } else { 0. };
                 let y = start + (i as f32 - visual_offset) * step - reveal + pushed_down;
@@ -559,6 +525,12 @@ impl App {
                 let visible =
                     rr.intersect(Rect::from_min_max(pos2(x, start), pos2(x + w, list_bottom)));
                 if !visible.is_positive() {
+                    if i >= menu.offset && i < menu.offset + count {
+                        let edge_y = rr.center().y.clamp(start, list_bottom);
+                        let target =
+                            Rect::from_center_size(pos2(rr.center().x, edge_y), vec2(w, 1.));
+                        hit(ui, target, ("episode", i));
+                    }
                     continue;
                 }
                 let id = ("episode", i);

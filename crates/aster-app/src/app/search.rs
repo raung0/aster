@@ -1,7 +1,7 @@
 //! Search and filter page rendering and interaction.
 
 use super::{
-    paint::{label_with_glow_mode, menu_list_window},
+    paint::{label_with_glow_mode, list_fade, menu_list_offset, menu_list_window},
     *,
 };
 
@@ -199,25 +199,79 @@ impl App {
         let bottom = (r.bottom() - 20. * s).min(self.keyboard_area(r, s).top() - 10. * s);
         let step = 31. * s;
         let count = ((bottom - top) / step).floor().max(0.) as usize;
-        let draw_row = |ui: &mut Ui, index, offset, text: &str, id, size, clipped| {
-            let rect = Rect::from_min_size(
-                pos2(r.left() + 38. * s, top + (index - offset) as f32 * step),
-                vec2(r.width() - 76. * s, step),
-            );
-            let painter = if clipped {
-                p.with_clip_rect(rect)
-            } else {
-                p.clone()
-            };
-            row(ui, &painter, rect, text, size * s, false, (id, index), t)
+        let list_len = match self.filter {
+            Filter::Search => self.visible.len(),
+            Filter::Genres => self
+                .items
+                .iter()
+                .flat_map(|item| &item.genres)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            Filter::Lists => self.playlists.len() + 2,
         };
-        let window = |ui: &mut Ui, id, len, offset| menu_list_window(ui, id, len, count, offset);
+        let list_key = match self.filter {
+            Filter::Search => "result",
+            Filter::Genres => "genre",
+            Filter::Lists => "list",
+        };
+        self.list_offset = menu_list_window(ui, list_key, list_len, count, self.list_offset);
+        let last_offset = list_len.saturating_sub(count) as f32;
+        let scroll_id = ui.id().with(("filter-list-scroll", list_key));
+        let visual_offset = menu_list_offset(ui, scroll_id, self.list_offset);
+        let viewport = Rect::from_min_max(
+            pos2(r.left() + 38. * s, top),
+            pos2(r.right() - 38. * s, bottom),
+        );
+        let draw_row = |ui: &mut Ui, index, text: &str, id, size| {
+            let y = top + (index as f32 - visual_offset) * step;
+            let rect =
+                Rect::from_min_size(pos2(r.left() + 38. * s, y), vec2(r.width() - 76. * s, step));
+            let visible = rect.intersect(viewport);
+            if !visible.is_positive() {
+                if index >= self.list_offset && index < self.list_offset + count {
+                    let edge_y = rect.center().y.clamp(viewport.top(), viewport.bottom());
+                    let target = Rect::from_center_size(
+                        pos2(rect.center().x, edge_y),
+                        vec2(rect.width(), 1.),
+                    );
+                    hit(ui, target, (id, index));
+                }
+                return false;
+            }
+            let response = hit(ui, visible, (id, index));
+            let focused = response.hovered();
+            let painter = p.with_clip_rect(p.clip_rect().intersect(viewport));
+            list_fade(
+                &painter,
+                top,
+                bottom,
+                37. * s,
+                visual_offset > 0.001,
+                visual_offset < last_offset - 0.001,
+                |p, opacity| {
+                    label_with_glow_mode(
+                        p,
+                        rect.left_center(),
+                        text,
+                        size * s,
+                        t * opacity * if focused { 1. } else { 0.78 },
+                        focused,
+                        ui.id().with((id, index)).with("row-glow"),
+                        true,
+                    );
+                },
+            );
+            response.clicked()
+        };
+        // Include the logical window even when a fast series of moves takes it
+        // ahead of the animated window, so selected rows retain focus targets.
+        let first = (visual_offset.floor().max(0.) as usize).min(self.list_offset);
+        let end = (visual_offset.ceil() as usize + count + 1).max(self.list_offset + count);
         match self.filter {
             Filter::Search => {
-                self.list_offset = window(ui, "result", self.visible.len(), self.list_offset);
-                for i in self.list_offset..(self.list_offset + count).min(self.visible.len()) {
+                for i in first..end.min(self.visible.len()) {
                     let name = &self.items[self.visible[i]].name;
-                    if draw_row(ui, i, self.list_offset, name, "result", 22., true) {
+                    if draw_row(ui, i, name, "result", 22.) {
                         a = Action::SearchResult(i);
                     }
                 }
@@ -241,14 +295,8 @@ impl App {
                 // Sorting makes duplicate genre names adjacent for deduplication.
                 genres.sort_unstable();
                 genres.dedup();
-                self.list_offset = window(ui, "genre", genres.len(), self.list_offset);
-                for (i, genre) in genres
-                    .into_iter()
-                    .enumerate()
-                    .skip(self.list_offset)
-                    .take(count)
-                {
-                    if draw_row(ui, i, self.list_offset, genre, "genre", 23., false) {
+                for (i, genre) in genres.into_iter().enumerate().skip(first).take(end - first) {
+                    if draw_row(ui, i, genre, "genre", 23.) {
                         a = Action::Genre(genre.clone());
                     }
                 }
@@ -257,9 +305,8 @@ impl App {
                 let labels = ["all titles", "favorites"]
                     .into_iter()
                     .chain(self.playlists.iter().map(|item| item.name.as_str()));
-                self.list_offset = window(ui, "list", self.playlists.len() + 2, self.list_offset);
-                for (i, name) in labels.enumerate().skip(self.list_offset).take(count) {
-                    if draw_row(ui, i, self.list_offset, name, "list", 24., false) {
+                for (i, name) in labels.enumerate().skip(first).take(end - first) {
+                    if draw_row(ui, i, name, "list", 24.) {
                         a = match i {
                             0 => Action::All,
                             1 => Action::FavoriteFilter,

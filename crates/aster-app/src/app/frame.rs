@@ -948,7 +948,13 @@ impl eframe::App for App {
                 ctx.data_mut(|d| {
                     let key = GestureFocus::id();
                     let f = d.get_temp_mut_or_default::<GestureFocus>(key);
-                    if !f.targets.iter().any(|(id, _)| Some(*id) == f.selected) {
+                    let scrolling_to_selection = f.menu_list.is_some_and(|list| {
+                        (list.offset..(list.offset + list.count).min(list.len))
+                            .any(|row| Some(list.id(row)) == f.selected)
+                    });
+                    if !scrolling_to_selection
+                        && !f.targets.iter().any(|(id, _)| Some(*id) == f.selected)
+                    {
                         f.selected = f.targets.first().map(|(id, _)| *id);
                     }
                     f.activate = false;

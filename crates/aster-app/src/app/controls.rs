@@ -758,8 +758,7 @@ impl App {
                         let menu_vertical = dir.y != 0.
                             && matches!(self.page, Page::Settings | Page::Filter | Page::Overview);
                         let list = f.menu_list.filter(|_| menu_vertical);
-                        let hidden =
-                            list.and_then(|list| list.hidden_neighbor(*selected, dir.y > 0.));
+                        let neighbor = list.and_then(|list| list.neighbor(*selected, dir.y > 0.));
                         let next = f
                             .targets
                             .iter()
@@ -781,7 +780,7 @@ impl App {
                             })
                             .min_by(|a, b| a.1.total_cmp(&b.1));
 
-                        if let Some((list, row)) = list.zip(hidden) {
+                        if let Some((list, row)) = list.zip(neighbor) {
                             self.list_offset = list.reveal(row);
                             f.selected = Some(list.id(row));
                         } else if let Some((id, _)) = next {

@@ -138,6 +138,44 @@ pub(super) fn centered(p: &Painter, r: Rect, text: &str, size: f32, color: Color
     );
 }
 
+pub(super) fn menu_list_offset(ui: &Ui, id: Id, offset: usize) -> f32 {
+    ui.ctx().animate_value_with_time(id, offset as f32, 0.18)
+}
+
+pub(super) fn list_fade(
+    p: &Painter,
+    top: f32,
+    bottom: f32,
+    fade: f32,
+    upper: bool,
+    lower: bool,
+    mut draw: impl FnMut(&Painter, f32),
+) {
+    // Clip successive horizontal strips with increasing opacity to fade only
+    // the rows that cross the top or bottom edge of the scrolling viewport.
+    let fade = fade.min((bottom - top).max(0.) * 0.5);
+    let clip = p.clip_rect();
+    let center_top = top + if upper { fade } else { 0. };
+    let center_bottom = bottom - if lower { fade } else { 0. };
+    let strip = |y0: f32, y1: f32| {
+        p.with_clip_rect(clip.intersect(Rect::from_min_max(
+            pos2(clip.left(), y0),
+            pos2(clip.right(), y1),
+        )))
+    };
+    draw(&strip(center_top, center_bottom), 1.);
+    for i in 0..12 {
+        let a = i as f32 / 12.;
+        let b = (i + 1) as f32 / 12.;
+        if upper {
+            draw(&strip(top + fade * a, top + fade * b), (a + b) * 0.5);
+        }
+        if lower {
+            draw(&strip(bottom - fade * b, bottom - fade * a), (a + b) * 0.5);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct MenuListWindow {
     ui: Id,
@@ -151,20 +189,19 @@ impl MenuListWindow {
         self.ui.with((self.key, row))
     }
 
-    pub(super) fn hidden_neighbor(self, selected: Id, down: bool) -> Option<usize> {
-        let end = self.offset + self.count;
-        if down && end < self.len && selected == self.id(end - 1) {
-            Some(end)
-        } else if !down && self.offset > 0 && selected == self.id(self.offset) {
-            Some(self.offset - 1)
+    pub(super) fn neighbor(self, selected: Id, down: bool) -> Option<usize> {
+        let row = (self.offset..(self.offset + self.count).min(self.len))
+            .find(|&row| self.id(row) == selected)?;
+        if down {
+            (row + 1 < self.len).then_some(row + 1)
         } else {
-            None
+            row.checked_sub(1)
         }
     }
 
     pub(super) fn reveal(self, row: usize) -> usize {
-        // Keep adjacent episodes visible when the list is tall enough.
-        let margin = usize::from(self.key == "episode" && self.count >= 3);
+        // Keep a neighboring row visible around the selection when possible.
+        let margin = usize::from(self.count >= 3);
         self.offset
             .clamp(
                 (row + 1 + margin).saturating_sub(self.count),
