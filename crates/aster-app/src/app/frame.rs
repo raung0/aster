@@ -187,6 +187,15 @@ impl App {
         }
         self.detail.update_slide(dt, 10.);
         self.overview.update_slide(dt, 9.);
+        self.overview_row_slide.target = if self.overview_row_menu.is_some() {
+            1.
+        } else {
+            0.
+        };
+        self.overview_row_slide.update_slide(dt, 16.);
+        if self.overview_row_slide.value <= 0.001 && self.overview_row_menu.is_none() {
+            self.overview_row_menu_outgoing = None;
+        }
         if self.overview_menu_drag.is_none() {
             self.overview_menu_slide.update_slide(dt, 16.);
         }
@@ -949,6 +958,7 @@ impl eframe::App for App {
             self.detail,
             self.overview,
             self.overview_menu_slide,
+            self.overview_row_slide,
             self.sheet,
             self.trailer,
             self.controls,

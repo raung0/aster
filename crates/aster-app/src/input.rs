@@ -1,4 +1,7 @@
 use eframe::egui::{self, Vec2};
+
+pub(crate) const TWO_FINGER_TAP_KEY: egui::Key = egui::Key::F13;
+
 /// egui-winit handles native wheel phases/pixel deltas and native pinch events
 /// exposed by winit. The fallback is a short inactivity timeout where no phase
 /// is forwarded (notably mouse wheels and several Linux compositors).

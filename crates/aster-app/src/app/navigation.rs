@@ -45,6 +45,15 @@ impl App {
                 }
             }
             Page::Overview => {
+                self.overview_row_press = None;
+                if let Some(menu) = self.overview_row_menu.take() {
+                    let row = menu.0;
+                    self.overview_row_menu_outgoing = Some(menu);
+                    ctx.request_repaint();
+                    self.overview_menu_focus = Some(row);
+                    self.focus_pan = Vec2::ZERO;
+                    return;
+                }
                 if self
                     .overview_menu_outgoing
                     .is_some_and(|(_, forward)| !forward)
@@ -236,7 +245,11 @@ impl App {
                     );
                 }
             }
-            Action::Play(i, r) => self.begin_play(ctx, i, r),
+            Action::ItemFlag(item, flag) => self.toggle_item_flag(ctx, item, flag),
+            Action::Play(i, r) => {
+                self.overview_row_menu = None;
+                self.begin_play(ctx, i, r);
+            }
             Action::Toggle => {
                 if let Some(p) = &mut self.player {
                     p.toggle();

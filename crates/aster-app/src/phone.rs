@@ -57,6 +57,7 @@ enum Input {
         velocity: Option<Velocity>,
     },
     Select,
+    TwoFingerTap,
     Back,
     Menu,
 }
@@ -242,9 +243,10 @@ impl Controller {
                 Input::Release { velocity } => {
                     gesture.phone_release(velocity.map_or(Vec2::ZERO, Velocity::points_per_second));
                 }
-                Input::Select | Input::Back | Input::Menu => {
+                Input::Select | Input::TwoFingerTap | Input::Back | Input::Menu => {
                     let key = match input {
                         Input::Select => Key::Enter,
+                        Input::TwoFingerTap => crate::input::TWO_FINGER_TAP_KEY,
                         Input::Back => Key::Escape,
                         _ => Key::Tab,
                     };

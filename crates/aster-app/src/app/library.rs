@@ -159,6 +159,10 @@ impl App {
         self.preview = None;
         self.preview_previous = None;
         self.browsing = false;
+        self.overview_row_press = None;
+        self.overview_row_menu = None;
+        self.overview_row_menu_outgoing = None;
+        self.overview_row_slide.set(0.);
         self.overview_menu_history.clear();
         self.overview_menu_outgoing = None;
         self.overview_menu_focus = None;
@@ -313,8 +317,41 @@ impl App {
             _ => {}
         }
     }
+    pub(super) fn toggle_item_flag(&mut self, ctx: &Context, item: Item, flag: ItemFlag) {
+        let Some(api) = self.session.clone() else {
+            return;
+        };
+        let mut changed = item.clone();
+        match flag {
+            ItemFlag::Favorite => changed.user_data.is_favorite = !item.user_data.is_favorite,
+            ItemFlag::Watched => {
+                changed.user_data.played = !item.user_data.played;
+                if item.kind == "Season" {
+                    for episode in &mut self.episodes {
+                        if episode.parent_index_number == item.index_number {
+                            episode.user_data.played = changed.user_data.played;
+                        }
+                    }
+                }
+            }
+        }
+        self.update_item(changed);
+        self.job(ctx, async move {
+            Reply::Notice(match flag {
+                ItemFlag::Favorite => api.favorite(&item).await,
+                ItemFlag::Watched => api.watched(&item).await,
+            })
+        });
+    }
+
     pub(super) fn update_item(&mut self, changed: Item) {
-        for i in self.items.iter_mut().chain(self.selected.iter_mut()) {
+        for i in self
+            .items
+            .iter_mut()
+            .chain(self.selected.iter_mut())
+            .chain(&mut self.seasons)
+            .chain(&mut self.episodes)
+        {
             if i.id == changed.id {
                 *i = changed.clone();
             }

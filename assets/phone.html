@@ -234,7 +234,7 @@
     if (event.touches.length !== 0) return;
     if (!mode && tapEligible) {
       const held = performance.now() - startTime >= 500;
-      queue({ type: fingers === 2 ? "back" : held ? "menu" : "select" });
+      queue({ type: fingers === 2 ? "two_finger_tap" : held ? "menu" : "select" });
       if (fingers === 1 && !held && !fullscreenTried && document.documentElement.requestFullscreen) {
         fullscreenTried = true;
         document.documentElement.requestFullscreen().catch(() => {});

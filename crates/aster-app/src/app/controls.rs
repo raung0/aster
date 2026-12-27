@@ -33,6 +33,46 @@ impl App {
         if self.page == Page::Playing {
             g.back = nav.back_once;
         }
+        let two_finger_tap = ctx.input(|i| i.key_pressed(crate::input::TWO_FINGER_TAP_KEY));
+        let can_open_row_menu = self.page == Page::Overview
+            && self.browsing
+            && self.overview_row_menu.is_none()
+            && self.overview_menu_outgoing.is_none();
+        if can_open_row_menu && (g.menu || two_finger_tap) {
+            #[cfg(target_arch = "wasm32")]
+            let secondary_position = ctx.input(|i| {
+                i.pointer
+                    .button_pressed(PointerButton::Secondary)
+                    .then(|| i.pointer.interact_pos())
+                    .flatten()
+            });
+            let focused = ctx.data(|d| {
+                let focus = d.get_temp::<GestureFocus>(GestureFocus::id())?;
+                #[cfg(target_arch = "wasm32")]
+                if focus.direct_pointer {
+                    if let Some(position) = secondary_position {
+                        return focus
+                            .targets
+                            .iter()
+                            .find(|(_, rect)| rect.contains(position))
+                            .map(|(id, _)| *id);
+                    }
+                }
+                focus.selected
+            });
+            if let Some(target) = self
+                .overview_row_targets
+                .iter()
+                .find(|(row, _, _)| Some(*row) == focused)
+            {
+                self.overview_row_menu = Some(target.clone());
+                self.overview_row_press = None;
+                self.focus_pan = Vec2::ZERO;
+                ctx.request_repaint();
+                return;
+            }
+        }
+        g.back |= two_finger_tap;
         // A local back consumes the entire physical gesture, including release.
         if self.local_back_latched {
             if !g.swipe_active && !g.active {
@@ -244,7 +284,11 @@ impl App {
             self.dismiss_with_gesture(ctx, &g);
             return;
         }
-        if self.page == Page::Overview {
+        if self.page == Page::Overview && self.overview_row_menu.is_some() && g.local_back() {
+            self.dismiss_with_gesture(ctx, &g);
+            return;
+        }
+        if self.page == Page::Overview && self.overview_row_menu.is_none() {
             let returning = self
                 .overview_menu_outgoing
                 .is_some_and(|(_, forward)| !forward);
@@ -574,7 +618,8 @@ impl App {
             nav.directional(Direction::Left).active,
             nav.directional(Direction::Right).active,
         );
-        let enter = if self.page == Page::Playing {
+        let enter = if self.page == Page::Playing || (self.page == Page::Overview && self.browsing)
+        {
             nav.enter_once || nav.pointer_pressed
         } else {
             nav.activate
@@ -593,7 +638,11 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         let (direct_pointer, keyboard_enter) = (
             !self.pointer_lock.as_ref().is_some_and(|lock| lock.locked()),
-            nav.enter,
+            if self.page == Page::Overview && self.browsing {
+                nav.enter_once
+            } else {
+                nav.enter
+            },
         );
         let key = GestureFocus::id();
         ctx.data_mut(|d| {

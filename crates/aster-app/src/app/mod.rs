@@ -118,6 +118,7 @@ enum Action {
     ToggleFull,
     Quit,
     Season(Option<i32>),
+    ItemFlag(Item, ItemFlag),
     Toggle,
     Relative(f64),
     Audio,
@@ -134,6 +135,12 @@ enum Action {
     None,
 }
 type TrackPopup = (bool, usize, Vec<(String, String, bool)>);
+
+#[derive(Clone, Copy)]
+enum ItemFlag {
+    Favorite,
+    Watched,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LanguageChild {
@@ -224,6 +231,11 @@ pub(crate) struct App {
     overview: Spring,
     overview_menu_slide: Spring,
     overview_menu_outgoing: Option<(OverviewMenu, bool)>,
+    overview_row_press: Option<(Id, f64, bool)>,
+    overview_row_menu: Option<(Id, String, f32)>,
+    overview_row_menu_outgoing: Option<(Id, String, f32)>,
+    overview_row_slide: Spring,
+    overview_row_targets: Vec<(Id, String, f32)>,
     overview_menu_history: Vec<OverviewMenu>,
     overview_menu_focus: Option<Id>,
     overview_forward_targets: Vec<(Id, Option<i32>)>,
@@ -412,6 +424,11 @@ impl App {
             overview: Spring::new(0.),
             overview_menu_slide: Spring::new(1.),
             overview_menu_outgoing: None,
+            overview_row_press: None,
+            overview_row_menu: None,
+            overview_row_menu_outgoing: None,
+            overview_row_slide: Spring::new(0.),
+            overview_row_targets: Vec::new(),
             overview_menu_history: Vec::new(),
             overview_menu_focus: None,
             overview_forward_targets: Vec::new(),

@@ -49,6 +49,10 @@ impl App {
     }
 
     pub(super) fn slide_overview_menu(&mut self, ctx: &Context, next: OverviewMenu, forward: bool) {
+        self.overview_row_press = None;
+        self.overview_row_menu = None;
+        self.overview_row_menu_outgoing = None;
+        self.overview_row_slide.set(0.);
         let current = self.overview_menu(ctx);
         let reversed = self
             .overview_menu_outgoing
@@ -82,6 +86,7 @@ impl App {
     }
     pub(super) fn overview_ui(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
         self.overview_forward_targets.clear();
+        self.overview_row_targets.clear();
         let Some(item) = self.selected.clone() else {
             return Action::Back;
         };
@@ -443,6 +448,17 @@ impl App {
         let w = r.width() * 0.57;
         let mut a = Action::None;
         if menu.browsing {
+            let slide = self.overview_row_slide.value.clamp(0., 1.);
+            let list_x = x - 26. * s * slide;
+            let list_width = w - r.width() * 0.11 * slide;
+            let (now, pointer_down, enter_down, pointer_pressed) = ui.input(|input| {
+                (
+                    input.time,
+                    input.pointer.primary_down(),
+                    input.key_down(Key::Enter),
+                    input.pointer.primary_pressed(),
+                )
+            });
             let mut entries: Vec<(String, Action)> = vec![];
             if menu.season.is_none() {
                 let mut seasons = self
@@ -511,11 +527,16 @@ impl App {
                 .take(count)
             {
                 let rr = Rect::from_min_size(
-                    pos2(x, start + (i as f32 - visual_offset) * step),
-                    vec2(w, step),
+                    pos2(list_x, start + (i as f32 - visual_offset) * step),
+                    vec2(list_width, step),
                 );
                 let id = ("episode", i);
+                let row_id = ui.id().with(id);
                 let response = hit(ui, rr, id);
+                let highlighted = self.overview_row_menu.as_ref().map_or_else(
+                    || response.hovered(),
+                    |(selected, _, _)| *selected == row_id,
+                );
                 let (cover, art, watched) = match &action {
                     Action::Season(Some(number)) => {
                         self.register_overview_submenu(ui, id, &action, t);
@@ -549,6 +570,21 @@ impl App {
                     Action::Play(episode, _) => (None, None, episode.user_data.played),
                     _ => unreachable!("overview rows are seasons or episodes"),
                 };
+                let target = match &action {
+                    Action::Season(Some(number)) => self
+                        .seasons
+                        .iter()
+                        .find(|season| season.index_number == Some(*number)),
+                    Action::Play(episode, _) => Some(episode),
+                    _ => None,
+                };
+                if let Some(target) = target {
+                    self.overview_row_targets.push((
+                        row_id,
+                        target.id.clone(),
+                        rr.center().y - start,
+                    ));
+                }
                 let (text_x, clip_x) = cover.map_or((rr.left(), rr.left()), |cover| {
                     (cover.right() + 16. * s, cover.right() + 8. * s)
                 });
@@ -571,14 +607,19 @@ impl App {
                         let clipped = p.with_clip_rect(p.clip_rect().intersect(
                             Rect::from_min_max(pos2(clip_x, rr.top()), rr.right_bottom()),
                         ));
-                        label(
-                            &clipped,
-                            pos2(text_x, rr.center().y),
-                            &name,
-                            23. * s,
-                            alpha * if response.hovered() { 1. } else { 0.78 },
-                            response.hovered(),
-                        );
+                        let position = pos2(text_x, rr.center().y);
+                        let text_alpha = alpha * if highlighted { 1. } else { 0.78 };
+                        if self.overview_row_menu.is_some() {
+                            clipped.text(
+                                position,
+                                Align2::LEFT_CENTER,
+                                &name,
+                                FontId::proportional(23. * s),
+                                white(text_alpha),
+                            );
+                        } else {
+                            label(&clipped, position, &name, 23. * s, text_alpha, highlighted);
+                        }
                         if watched {
                             let width = p
                                 .layout_no_wrap(
@@ -597,8 +638,103 @@ impl App {
                         }
                     },
                 );
-                if response.clicked() {
-                    a = action;
+                if self.overview_row_menu.is_none() {
+                    if response.clicked() {
+                        self.overview_row_press = Some((row_id, now, pointer_pressed));
+                    }
+                    if let Some((_, since, pointer)) = self
+                        .overview_row_press
+                        .filter(|(pressed, _, _)| *pressed == row_id)
+                    {
+                        let down = if pointer { pointer_down } else { enter_down };
+                        if !response.hovered() {
+                            self.overview_row_press = None;
+                        } else if now - since >= 0.35 {
+                            if let Some(target) = target {
+                                self.overview_row_press = None;
+                                self.overview_row_menu =
+                                    Some((row_id, target.id.clone(), rr.center().y - start));
+                                self.overview_menu_focus = None;
+                                self.focus_pan = Vec2::ZERO;
+                                ui.ctx().request_repaint();
+                            } else if !down {
+                                self.overview_row_press = None;
+                                a = action;
+                            }
+                        } else if !down {
+                            self.overview_row_press = None;
+                            a = action;
+                        } else {
+                            ui.ctx()
+                                .request_repaint_after_secs((0.35 - (now - since)) as f32);
+                        }
+                    }
+                }
+            }
+            let menu_target = self
+                .overview_row_menu
+                .as_ref()
+                .or(self.overview_row_menu_outgoing.as_ref())
+                .and_then(|(_, item_id, anchor)| {
+                    self.seasons
+                        .iter()
+                        .chain(&self.episodes)
+                        .find(|item| item.id == *item_id)
+                        .cloned()
+                        .map(|item| (item, *anchor))
+                });
+            if let Some((target, anchor)) = menu_target {
+                let interactive = self.overview_row_menu.is_some();
+                if interactive {
+                    self.overview_forward_targets.clear();
+                    ui.ctx().data_mut(|d| {
+                        let focus = d.get_temp_mut_or_default::<GestureFocus>(GestureFocus::id());
+                        focus.targets.clear();
+                        focus.menu_list = None;
+                        if focus.selected.is_none_or(|id| {
+                            !(0..4).any(|i| id == ui.id().with(("overview-row-action", i)))
+                        }) {
+                            focus.selected = Some(ui.id().with(("overview-row-action", 0)));
+                        }
+                    });
+                }
+                let [play, restart, favorite, _, watched] = Self::detail_labels(&target, None);
+                let mut options = vec![
+                    (watched, Action::ItemFlag(target.clone(), ItemFlag::Watched)),
+                    (
+                        favorite,
+                        Action::ItemFlag(target.clone(), ItemFlag::Favorite),
+                    ),
+                ];
+                if target.kind == "Episode" {
+                    options.push((play, Action::Play(target.clone(), true)));
+                    if target.user_data.playback_position_ticks > 0 {
+                        options.push((restart, Action::Play(target, false)));
+                    }
+                }
+                let rest_left = x + w - r.width() * 0.11 - 10. * s;
+                let left = egui::lerp(r.right()..=rest_left, slide);
+                let height = 32. * s;
+                let top = (start + anchor - height * 0.5)
+                    .min(r.bottom() - height * options.len() as f32 - 12. * s)
+                    .max(start);
+                for (i, (name, action)) in options.into_iter().enumerate() {
+                    let rect = Rect::from_min_size(
+                        pos2(left, top + i as f32 * height),
+                        vec2((r.right() - left - 12. * s).max(0.), height),
+                    );
+                    let response = interactive.then(|| hit(ui, rect, ("overview-row-action", i)));
+                    paint::player_focus_label(
+                        p,
+                        rect.left_center(),
+                        name,
+                        19. * s,
+                        t * slide,
+                        response.as_ref().is_some_and(|hit| hit.hovered()),
+                    );
+                    if response.is_some_and(|hit| hit.clicked()) {
+                        a = action;
+                    }
                 }
             }
             return a;

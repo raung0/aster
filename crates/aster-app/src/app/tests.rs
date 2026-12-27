@@ -709,6 +709,34 @@ fn vertical_menu_navigation_wraps_at_both_ends() {
 }
 
 #[test]
+fn overview_two_finger_tap_opens_and_dismisses_row_actions() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.page = Page::Overview;
+    app.browsing = true;
+    let row = Id::new("focused episode");
+    let target = (row, "episode-id".to_owned(), 40.);
+    app.overview_row_targets.push(target.clone());
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<GestureFocus>(GestureFocus::id())
+            .selected = Some(row);
+    });
+
+    let _ = ctx.run(menu_key(crate::input::TWO_FINGER_TAP_KEY), |ctx| {
+        app.controls_input(ctx, 1. / 60.);
+    });
+    assert_eq!(app.overview_row_menu.as_ref(), Some(&target));
+
+    let _ = ctx.run(menu_key(crate::input::TWO_FINGER_TAP_KEY), |ctx| {
+        app.controls_input(ctx, 1. / 60.);
+    });
+    assert!(app.page == Page::Overview);
+    assert!(app.overview_row_menu.is_none());
+    assert_eq!(app.overview_row_menu_outgoing.as_ref(), Some(&target));
+    assert_eq!(app.overview_menu_focus, Some(row));
+}
+
+#[test]
 fn overview_wraps_to_the_actual_last_row_of_a_scrolling_menu() {
     let ctx = Context::default();
     let mut app = App::new(&ctx);
