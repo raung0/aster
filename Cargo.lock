@@ -124,7 +124,6 @@ dependencies = [
  "getrandom 0.4.4",
  "if-addrs",
  "image",
- "js-sys",
  "libloading",
  "qrcode",
  "reqwest",
@@ -133,9 +132,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "url",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
  "web-time",
 ]
 
@@ -157,7 +153,16 @@ dependencies = [
 name = "aster-web"
 version = "0.1.0"
 dependencies = [
- "aster-app",
+ "aster-core",
+ "eframe",
+ "image",
+ "js-sys",
+ "resvg",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]

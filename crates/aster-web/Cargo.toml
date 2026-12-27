@@ -4,5 +4,32 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
 
-[dependencies]
-aster-app = { path = "../aster-app" }
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+aster-core = { path = "../aster-core" }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+web-time = "1"
+resvg = { version = "0.45", default-features = false }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = {
+    version = "0.3",
+    features = [
+        "Window",
+        "Document",
+        "Element",
+        "HtmlCanvasElement",
+        "HtmlVideoElement",
+        "HtmlMediaElement",
+        "Storage",
+        "Location",
+        "CanvasRenderingContext2d",
+        "ImageData",
+        "MediaError",
+        "VideoPlaybackQuality",
+        "MouseEvent",
+        "PointerEvent",
+    ],
+}
