@@ -383,7 +383,7 @@ impl Adapter {
             return 0.;
         }
         self.list_hold_idle += dt;
-        if self.list_hold_direction == 0. || self.list_hold_idle < 0.3 {
+        if self.list_hold_direction == 0. || self.list_hold_idle < 0.6 {
             return 0.;
         }
         self.list_hold_elapsed += dt;
@@ -641,7 +641,7 @@ mod list_hold_tests {
         let mut adapter = Adapter::default();
         adapter.phone_pan();
         assert_eq!(adapter.list_hold(Vec2::new(0., 40.), true, 0.016), 0.);
-        assert_eq!(adapter.list_hold(Vec2::ZERO, true, 0.2), 0.);
+        assert_eq!(adapter.list_hold(Vec2::ZERO, true, 0.5), 0.);
         let early = adapter.list_hold(Vec2::ZERO, true, 0.1);
         let later = adapter.list_hold(Vec2::ZERO, true, 0.1);
         assert!(later > early && early > 0.);

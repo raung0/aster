@@ -585,7 +585,7 @@ impl App {
                     self.overview_row_targets
                         .push((row_id, target.id.clone(), i));
                 }
-                let (text_x, clip_x) = cover.map_or((rr.left(), rr.left()), |cover| {
+                let (text_x, clip_x) = cover.map_or((rr.left(), rr.left() - 12. * s), |cover| {
                     (cover.right() + 16. * s, cover.right() + 8. * s)
                 });
                 list_fade(

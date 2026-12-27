@@ -11,6 +11,49 @@ pub(super) fn black(alpha: f32) -> Color32 {
     Color32::from_black_alpha((alpha.clamp(0., 1.) * 255.) as u8)
 }
 
+/// Paint a marquee with the same soft edges wherever text overflows.
+pub(super) fn marquee_fade(
+    p: &Painter,
+    bounds: Rect,
+    overflow: f32,
+    offset: f32,
+    fade: f32,
+    mut draw: impl FnMut(&Painter, f32),
+) {
+    let fade = fade.min(bounds.width() * 0.25).max(1.);
+    let left_strength = (offset / fade).clamp(0., 1.);
+    let right_strength = ((overflow - offset) / fade).clamp(0., 1.);
+    let left = bounds.left() + if left_strength > 0. { fade } else { 0. };
+    let right = bounds.right() - if right_strength > 0. { fade } else { 0. };
+    let mut strip = |x0: f32, x1: f32, opacity: f32| {
+        if x1 > x0 {
+            let rect = Rect::from_min_max(pos2(x0, bounds.top()), pos2(x1, bounds.bottom()));
+            draw(&p.with_clip_rect(p.clip_rect().intersect(rect)), opacity);
+        }
+    };
+    strip(left, right, 1.);
+    const STEPS: usize = 12;
+    for (start, end, strength, reverse) in [
+        (bounds.left(), left, left_strength, false),
+        (right, bounds.right(), right_strength, true),
+    ] {
+        if strength <= 0. {
+            continue;
+        }
+        for i in 0..STEPS {
+            let a = i as f32 / STEPS as f32;
+            let b = (i + 1) as f32 / STEPS as f32;
+            let mid = (a + b) * 0.5;
+            let ramp = if reverse { 1. - mid } else { mid };
+            strip(
+                start + (end - start) * a,
+                start + (end - start) * b,
+                1. - strength * (1. - ramp),
+            );
+        }
+    }
+}
+
 pub(super) fn focus_glow(p: &Painter, id: Id, focused: bool) -> f32 {
     let ctx = p.ctx();
     let time = ctx.input(|i| i.time);

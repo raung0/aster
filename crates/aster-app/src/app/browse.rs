@@ -407,45 +407,19 @@ impl App {
         let overflow = (galley.size().x - title_rect.width()).max(0.);
         let offset = marquee_offset(p.ctx(), self.clock, self.title_marquee_started, overflow, s);
         let title_painter = clip.with_clip_rect(title_rect.intersect(clip.clip_rect()));
-        let fade = (28. * s).min(title_rect.width() * 0.25).max(1.);
-        let left_strength = (offset / fade).clamp(0., 1.);
-        let right_strength = ((overflow - offset) / fade).clamp(0., 1.);
         // Use the text renderer: galley row meshes contain font-atlas texel UVs,
         // not the normalized UVs expected by ordinary Shape::mesh rendering.
         let title_pos = title_rect.min - vec2(offset, 0.);
-        let left_edge = title_rect.left() + if left_strength > 0. { fade } else { 0. };
-        let right_edge = title_rect.right() - if right_strength > 0. { fade } else { 0. };
-        let draw_strip = |x0: f32, x1: f32, alpha: f32| {
-            if x1 <= x0 {
-                return;
-            }
-            let strip =
-                Rect::from_min_max(pos2(x0, title_rect.top()), pos2(x1, title_rect.bottom()));
-            let clipped = title_painter.with_clip_rect(strip.intersect(title_painter.clip_rect()));
-            clipped.galley_with_override_text_color(title_pos, galley.clone(), white(t * alpha));
-        };
-        draw_strip(left_edge, right_edge, 1.);
-        // Only the narrow overflowing edges need additional clipped text draws.
-        const FADE_STEPS: usize = 12;
-        for (start, end, strength, reverse) in [
-            (title_rect.left(), left_edge, left_strength, false),
-            (right_edge, title_rect.right(), right_strength, true),
-        ] {
-            if strength <= 0. {
-                continue;
-            }
-            for i in 0..FADE_STEPS {
-                let a = i as f32 / FADE_STEPS as f32;
-                let b = (i + 1) as f32 / FADE_STEPS as f32;
-                let mid = (a + b) * 0.5;
-                let ramp = if reverse { 1. - mid } else { mid };
-                draw_strip(
-                    start + (end - start) * a,
-                    start + (end - start) * b,
-                    1. - strength * (1. - ramp),
-                );
-            }
-        }
+        paint::marquee_fade(
+            &title_painter,
+            title_rect,
+            overflow,
+            offset,
+            28. * s,
+            |p, alpha| {
+                p.galley_with_override_text_color(title_pos, galley.clone(), white(t * alpha));
+            },
+        );
         label(
             p,
             panel.min + vec2(0., padding + title_height + 13. * s),

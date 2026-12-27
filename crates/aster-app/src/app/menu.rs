@@ -100,17 +100,14 @@ impl App {
             return;
         }
 
-        let mut clip = p.clip_rect();
-        clip.min.x = clip.min.x.max(pos.x);
         let offset = marquee_offset(p.ctx(), self.clock, started, overflow, s);
-        label(
-            &p.with_clip_rect(clip),
-            pos - vec2(offset, 0.),
-            text,
-            size,
-            alpha,
-            true,
+        let bounds = Rect::from_min_max(
+            pos2(pos.x, p.clip_rect().top()),
+            p.clip_rect().right_bottom(),
         );
+        paint::marquee_fade(p, bounds, overflow, offset, 28. * s, |p, fade| {
+            label(p, pos - vec2(offset, 0.), text, size, alpha * fade, true);
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
