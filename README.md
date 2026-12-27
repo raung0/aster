@@ -65,6 +65,13 @@ Set `url.txt` to the Jellyfin server URL, install the `wasm32-unknown-unknown`
 Rust target and [Trunk](https://trunk-rs.github.io/trunk/), then run `trunk
 serve`. Make sure CORS and network configuration are set correctly.
 
+## AI disclosure
+
+Yes, this is mostly vibe coded. No, the design was not. While care was taken to
+make the end result as qualitative as possible, not the same can be said about
+the code. There will be an ongoing effort in actually getting the code to a
+higher quality at some point in the future.
+
 ## License
 
 This project is licensed under the [GNU General Public License, version
