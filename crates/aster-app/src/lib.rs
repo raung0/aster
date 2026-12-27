@@ -3,11 +3,11 @@ mod app;
 #[cfg(target_arch = "wasm32")]
 mod input;
 #[cfg(target_arch = "wasm32")]
-mod jellyfin;
+use aster_core::jellyfin;
 #[cfg(target_arch = "wasm32")]
 mod motion;
 #[cfg(target_arch = "wasm32")]
-mod platform;
+use aster_core::platform;
 #[cfg(target_arch = "wasm32")]
 #[path = "web_player.rs"]
 mod player;
@@ -15,12 +15,12 @@ mod player;
 mod web_pointer;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn main() {
+pub fn start() {
     eprintln!("Build aster-web for wasm32-unknown-unknown");
 }
 
 #[cfg(target_arch = "wasm32")]
-fn main() {
+pub fn start() {
     use wasm_bindgen::JsCast;
 
     wasm_bindgen_futures::spawn_local(async {

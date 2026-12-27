@@ -114,9 +114,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "aster-jellyfin"
+name = "aster-app"
 version = "0.1.0"
 dependencies = [
+ "aster-core",
  "axum",
  "crossbeam-channel",
  "eframe",
@@ -136,6 +137,27 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "aster-core"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "js-sys",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "url",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "aster-web"
+version = "0.1.0"
+dependencies = [
+ "aster-app",
 ]
 
 [[package]]

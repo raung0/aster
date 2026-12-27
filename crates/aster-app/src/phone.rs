@@ -15,7 +15,7 @@ use axum::{
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, RawInput, Vec2};
 use serde::Deserialize;
 
-const PAGE: &str = include_str!("../assets/phone.html");
+const PAGE: &str = include_str!("../../../assets/phone.html");
 
 #[derive(Clone, Copy, Deserialize)]
 struct Velocity {

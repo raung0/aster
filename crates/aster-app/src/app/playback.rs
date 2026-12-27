@@ -340,7 +340,7 @@ pub(super) fn preload_player_icons(ctx: &Context) {
             load(
                 ctx,
                 $name,
-                include_str!(concat!("../../assets/lucide/", $name, ".svg")),
+                include_str!(concat!("../../../../assets/lucide/", $name, ".svg")),
             )
         };
     }

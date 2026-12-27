@@ -1,11 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app;
 mod input;
-mod jellyfin;
+use aster_core::jellyfin;
 mod motion;
 #[cfg(not(target_arch = "wasm32"))]
 mod phone;
-mod platform;
+use aster_core::platform;
 mod player;
 
 use app::App;

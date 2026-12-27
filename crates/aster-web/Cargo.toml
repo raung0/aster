@@ -1,0 +1,7 @@
+[package]
+name = "aster-web"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+[dependencies]
+aster-app = { path = "../aster-app" }

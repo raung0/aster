@@ -44,7 +44,7 @@
 
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./assets ];
+              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./assets ];
             };
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper ];
@@ -73,13 +73,13 @@
             version = "0.1.0";
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./assets ./index.html ./Trunk.toml ];
+              fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./assets ./index.html ./Trunk.toml ];
             };
             cargoDeps = webPlatform.importCargoLock { lockFile = ./Cargo.lock; };
             nativeBuildInputs = [ webRust webPlatform.cargoSetupHook pkgs.wasm-bindgen-cli ];
             buildPhase = ''
               runHook preBuild
-              cargo build --offline --locked --release --target wasm32-unknown-unknown --bin aster-web --features web
+              cargo build --offline --locked --release --target wasm32-unknown-unknown --bin aster-web
               runHook postBuild
             '';
             installPhase = ''
@@ -88,7 +88,7 @@
               wasm-bindgen --target web --out-dir "$out" --out-name aster target/wasm32-unknown-unknown/release/aster-web.wasm
               substitute index.html "$out/index.html" \
                 --replace-fail '<link data-trunk rel="copy-file" href="url.txt" />' "" \
-                --replace-fail '<link data-trunk rel="rust" data-bin="aster-web" data-cargo-features="web">' '<script type="module">import init from "./aster.js"; await init();</script>'
+                --replace-fail '<link data-trunk rel="rust" href="crates/aster-web/Cargo.toml" data-bin="aster-web">' '<script type="module">import init from "./aster.js"; await init();</script>'
               runHook postInstall
             '';
           };
