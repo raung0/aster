@@ -298,7 +298,7 @@ impl Adapter {
     }
 
     pub fn read(&mut self, ctx: &egui::Context, dt: f32) -> Gestures {
-        let navigation = ctx.input(|i| {
+        let (navigation, back, tab) = ctx.input(|i| {
             let once = |key| {
                 i.events.iter().any(|event| {
                     matches!(event,
@@ -307,7 +307,7 @@ impl Adapter {
             };
             let pointer_pressed = i.pointer.button_pressed(egui::PointerButton::Primary);
             let enter = i.key_pressed(egui::Key::Enter);
-            Navigation {
+            let navigation = Navigation {
                 direction: Vec2::new(
                     i32::from(i.key_pressed(egui::Key::ArrowRight)) as f32
                         - i32::from(i.key_pressed(egui::Key::ArrowLeft)) as f32,
@@ -334,15 +334,14 @@ impl Adapter {
                 } else {
                     None
                 },
-            }
+            };
+            (navigation, once(egui::Key::Escape), once(egui::Key::Tab))
         });
-        let (zoom, menu, back, motion, wheel) = ctx.input(|i| {
+        let (zoom, menu, motion, wheel) = ctx.input(|i| {
             let zoom = i.zoom_delta();
             (
                 zoom,
-                i.pointer.button_pressed(egui::PointerButton::Secondary)
-                    || i.key_pressed(egui::Key::Tab),
-                i.key_pressed(egui::Key::Escape),
+                i.pointer.button_pressed(egui::PointerButton::Secondary) || tab,
                 {
                     let mut raw = None;
                     for event in &i.events {

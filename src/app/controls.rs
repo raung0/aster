@@ -3,27 +3,30 @@ use crate::input::{Direction, SwipeDirection, VerticalDirection};
 
 impl App {
     fn commit_gesture_back(&mut self, ctx: &Context, swipe: bool) {
-        if self.page == Page::Menu && !self.keyboard_state.visible {
-            self.quit_slide.value = self.back_preview.value;
+        let from = self.page;
+        let progress = self.back_preview.value;
+        if from == Page::Menu && !self.keyboard_state.visible {
+            self.quit_slide.value = progress;
             self.quit_slide.velocity = 0.;
-            self.back_tracking = false;
-            self.back_preview.set(0.);
-            self.back(ctx);
-            return;
         }
-        self.back_commit = Some((swipe, self.back_preview.value));
-        self.back_tracking = false;
-        self.back_preview.set(0.);
-        if self.keyboard_state.visible {
-            self.keyboard_state.visible = false;
-        } else if !swipe && self.page == Page::Grid {
+        let exit_grid = !self.keyboard_state.visible && !swipe && from == Page::Grid;
+        if exit_grid {
             self.library_history.clear();
-            self.back(ctx);
+        }
+        self.back(ctx);
+        if exit_grid {
             self.zoom.set(1.);
-        } else {
-            self.back(ctx);
+        }
+        if self.page != from {
+            self.back_commit = Some((swipe, progress));
         }
     }
+
+    fn dismiss_with_gesture(&mut self, ctx: &Context, g: &input::Gestures) {
+        self.local_back_latched = g.swipe_active || g.active;
+        self.back(ctx);
+    }
+
     pub(super) fn controls_input(&mut self, ctx: &Context, dt: f32) {
         let mut g = self.gesture.read(ctx, dt);
         let nav = g.navigation;
@@ -40,13 +43,7 @@ impl App {
         }
         // Keyboard back is local: never start a parent-page preview.
         if self.keyboard_state.visible && g.local_back() {
-            self.back_tracking = false;
-            self.back_swipe = false;
-            self.back_preview.set(0.);
-            self.back_commit = None;
-            self.local_back_latched = g.swipe_active || g.active;
-            self.keyboard_state.visible = false;
-            self.reset_keyboard();
+            self.dismiss_with_gesture(ctx, &g);
             return;
         }
         // g.active also covers ordinary one-finger mouse motion. Only
@@ -57,6 +54,11 @@ impl App {
             return;
         }
         if self.page == Page::Menu && self.quit_open {
+            if g.back || g.menu {
+                self.quit_swipe = None;
+                self.dismiss_with_gesture(ctx, &g);
+                return;
+            }
             if self.quit_swipe.is_some() || g.swipe_started(SwipeDirection::Left) {
                 let progress = self
                     .quit_swipe
@@ -76,8 +78,7 @@ impl App {
                 return;
             }
             if g.local_back() {
-                self.quit_open = false;
-                self.local_back_latched = g.active || g.swipe_active;
+                self.dismiss_with_gesture(ctx, &g);
                 return;
             }
             let keyboard_step = nav.vertical_step();
@@ -100,8 +101,7 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.controller_popup_open() && g.local_back() {
-            self.back(ctx);
-            self.local_back_latched = g.swipe_active || g.active;
+            self.dismiss_with_gesture(ctx, &g);
             return;
         }
         // Forward swipes open only the currently focused settings child.
@@ -220,8 +220,7 @@ impl App {
                 return;
             }
             if g.back || g.menu || (g.active && g.zoom < 0.999) {
-                self.back(ctx);
-                self.local_back_latched = g.swipe_active || g.active;
+                self.dismiss_with_gesture(ctx, &g);
                 return;
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -242,24 +241,35 @@ impl App {
         let player_overlay = self.page == Page::Playing
             && (self.track_popup.is_some() || self.volume_active || self.scrub.active);
         if player_overlay && g.local_back() {
-            self.back_tracking = false;
-            self.back_swipe = false;
-            self.back_preview.set(0.);
-            self.back_commit = None;
-            // Consume the remainder of this gesture even after the overlay closes.
-            self.local_back_latched = g.swipe_active || g.active;
-            self.back(ctx);
+            self.dismiss_with_gesture(ctx, &g);
             return;
         }
         if self.page == Page::Overview {
+            let returning = self
+                .overview_menu_outgoing
+                .is_some_and(|(_, forward)| !forward);
+            let in_submenu = returning || !self.overview_menu_history.is_empty();
+            if self.overview_menu_drag.is_none() && in_submenu {
+                // A submenu handles buttons and pinch locally. Right swipes can scrub its slide.
+                if g.local_back()
+                    && (returning
+                        || !g.swipe_started(SwipeDirection::Right)
+                        || g.back
+                        || g.menu
+                        || g.zoom < 0.999)
+                {
+                    self.dismiss_with_gesture(ctx, &g);
+                    return;
+                }
+            }
             if self.overview_menu_drag.is_none()
-                && self.overview_menu_outgoing.is_none()
+                && !returning
                 && !self.back_tracking
                 && !self.keyboard_state.visible
                 && g.swipe_active
                 && (g.zoom - 1.).abs() <= 0.001
             {
-                if g.swipe_started(SwipeDirection::Left) {
+                if self.overview_menu_outgoing.is_none() && g.swipe_started(SwipeDirection::Left) {
                     let focused = ctx
                         .data(|d| d.get_temp::<GestureFocus>(GestureFocus::id()))
                         .and_then(|focus| focus.selected);

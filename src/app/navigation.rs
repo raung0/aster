@@ -2,6 +2,10 @@ use super::*;
 
 impl App {
     pub(super) fn back(&mut self, ctx: &Context) {
+        self.back_tracking = false;
+        self.back_swipe = false;
+        self.back_preview.set(0.);
+        self.back_commit = None;
         if self.keyboard_state.visible {
             self.keyboard_state.visible = false;
             self.reset_keyboard();
@@ -46,7 +50,6 @@ impl App {
                     .is_some_and(|(_, forward)| !forward)
                 {
                     self.overview_back_queued = true;
-                    self.back_commit = None;
                 } else if let Some(parent) = self.overview_menu_history.pop() {
                     self.slide_overview_menu(ctx, parent, false);
                 } else {

@@ -12,13 +12,15 @@ impl App {
                 Page::Playing => 5,
             }
         }
-        self.outgoing_back = self.back_commit.take();
+        let progress = self.back_commit.take().map(|(_, start)| start);
+        if from == self.page {
+            return;
+        }
         if (from == Page::Menu && self.page.is_menu_submenu())
             || (self.page == Page::Menu && from.is_menu_submenu())
         {
             self.page_scale.set(1.);
             self.scenes.outgoing.clear();
-            self.outgoing_back = None;
             return;
         }
         let forward = depth(self.page) > depth(from);
@@ -46,13 +48,12 @@ impl App {
                 | (Page::Overview, Page::Detail)
         ) {
             if from == Page::Overview && self.page == Page::Detail {
-                if let Some((_, start)) = self.outgoing_back {
+                if let Some(start) = progress {
                     self.overview.set(1. - start);
                     self.overview.target = 0.;
                     self.overview.velocity = 0.;
                 }
             }
-            self.outgoing_back = None;
             self.page_scale.set(1.);
             self.scenes.outgoing.clear();
             return;
@@ -60,8 +61,7 @@ impl App {
         self.page_forward = depth(self.page) > depth(from);
         self.scenes.outgoing_page = from;
         self.scenes.outgoing = std::mem::take(&mut self.scenes.last);
-        self.page_scale
-            .set(self.outgoing_back.map_or(0., |(_, start)| start));
+        self.page_scale.set(progress.unwrap_or(0.));
         self.page_scale.target = 1.;
     }
     fn capture_scene(&mut self, ctx: &Context, layer: LayerId, scene_start: usize) {
@@ -323,7 +323,7 @@ impl eframe::App for App {
         if old_scope.0 != self.page {
             ctx.data_mut(|d| d.remove::<(Id, f32)>(Id::new("menu-marquee")));
         }
-        if old_scope.0 != self.page || self.back_commit.is_some() {
+        if old_scope.0 != self.page {
             self.start_page_transition(old_scope.0);
         }
         self.page_scale.update_slide(dt, 13.);
@@ -855,7 +855,11 @@ impl eframe::App for App {
                     }
                 } else {
                     self.scenes.outgoing.clear();
+                    let nested_library_back = self.page == Page::Grid
+                        && self.back_visual_swipe
+                        && !self.library_history.is_empty();
                     if preview > 0.001
+                        && !nested_library_back
                         && !self.keyboard_state.visible
                         && !matches!(
                             self.page,

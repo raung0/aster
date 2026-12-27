@@ -836,3 +836,111 @@ fn menu_key(key: Key) -> RawInput {
         ..Default::default()
     }
 }
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn holding_escape_closes_only_the_controller_popup() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.page = Page::Settings;
+    app.controller_open = true;
+    app.controller_qr_slide.set(1.);
+
+    for (pressed, repeat) in [(true, false), (true, true), (false, false)] {
+        let input = RawInput {
+            events: vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed,
+                repeat,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.controls_input(ctx, 1. / 60.));
+        assert!(app.page == Page::Settings && app.controller_open);
+        assert!(!app.controller_popup_open());
+        assert_eq!(app.back_preview.value, 0.);
+        assert!(app.back_commit.is_none());
+    }
+}
+
+#[test]
+fn popup_back_swipe_does_not_continue_to_the_parent_page_on_release() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.page = Page::Playing;
+    app.from_player = Page::Detail;
+    app.track_popup = Some((true, 0, Vec::new()));
+    let swipe = RawInput {
+        events: vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(108., 0.),
+            modifiers: Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+
+    let _ = ctx.run(swipe, |ctx| app.controls_input(ctx, 1. / 60.));
+    assert!(app.track_popup.is_none());
+    for _ in 0..15 {
+        let _ = ctx.run(RawInput::default(), |ctx| app.controls_input(ctx, 1. / 60.));
+        assert!(app.page == Page::Playing);
+        assert!(!app.back_tracking && app.back_commit.is_none());
+        assert_eq!(app.back_preview.value, 0.);
+    }
+    assert!(!app.local_back_latched);
+}
+
+#[test]
+fn overview_back_swipe_reverses_an_opening_submenu_without_previewing_the_page() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.page = Page::Overview;
+    app.action(&ctx, Action::Season(None));
+    app.overview_menu_slide.value = 0.4;
+
+    let swipe = RawInput {
+        events: vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(45., 0.),
+            modifiers: Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(swipe, |ctx| app.controls_input(ctx, 1. / 60.));
+    assert_eq!(app.overview_menu_drag, Some(false));
+    assert!(app.page == Page::Overview && !app.browsing);
+    assert!(!app.back_tracking && app.back_commit.is_none());
+    assert_eq!(app.back_preview.value, 0.);
+}
+
+#[test]
+fn nested_library_back_swipe_restores_the_parent_without_a_page_transition() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.page = Page::Grid;
+    app.grid_key = Some("child".into());
+    app.library_history.push(LibraryPage {
+        items: vec![sample()],
+        name: "Parent".into(),
+        key: Some("parent".into()),
+    });
+    let swipe = RawInput {
+        events: vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(108., 0.),
+            modifiers: Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(swipe, |ctx| app.controls_input(ctx, 1. / 60.));
+    for _ in 0..15 {
+        let _ = ctx.run(RawInput::default(), |ctx| app.controls_input(ctx, 1. / 60.));
+    }
+
+    assert!(app.page == Page::Grid);
+    assert_eq!(app.grid_key.as_deref(), Some("parent"));
+    assert!(app.back_commit.is_none());
+    assert_eq!(app.page_scale.value, 1.);
+}
