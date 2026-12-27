@@ -1,3 +1,5 @@
+//! Cached compute-generated glow fields for large or repeatedly drawn masks.
+
 use super::*;
 use std::collections::VecDeque;
 use std::sync::{
@@ -9,6 +11,7 @@ const CACHE_BYTES: u64 = 8 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 128;
 const MAX_FIELD_BYTES: u64 = 512 * 1024;
 
+// Reuse compute results across frames while bounding memory for many masks.
 pub(super) struct Fields {
     compute: [wgpu::ComputePipeline; 3],
     compute_layout: wgpu::BindGroupLayout,
@@ -19,6 +22,7 @@ pub(super) struct Fields {
 }
 
 struct Entry {
+    // Texture ids can be recycled, so `source` is checked through the field too.
     texture_id: TextureId,
     shape: Vec<u32>,
     field: Arc<Field>,
@@ -29,6 +33,7 @@ struct Entry {
 pub(super) struct Field {
     pub(super) source: wgpu::Texture,
     pub(super) bindings: wgpu::BindGroup,
+    // Set after draw submission so a prepared but skipped field is not reused.
     pub(super) painted: AtomicBool,
 }
 
@@ -151,12 +156,20 @@ impl Fields {
                 buffers: &[wgpu::VertexBufferLayout {
                     array_stride: 7 * size_of::<f32>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x3],
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x2,
+                        1 => Float32x2,
+                        2 => Float32x3
+                    ],
                 }],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &draw_shader,
-                entry_point: Some(if state.target_format.is_srgb() { "linear" } else { "gamma" }),
+                entry_point: Some(if state.target_format.is_srgb() {
+                    "linear"
+                } else {
+                    "gamma"
+                }),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: state.target_format,
@@ -224,6 +237,7 @@ impl Fields {
             0.,
             0.,
         ];
+        // Bitwise float keys avoid approximate equality when matching cached layouts.
         let shape: Vec<_> = params
             .iter()
             .chain(&glyphs)

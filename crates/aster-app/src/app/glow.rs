@@ -1,3 +1,5 @@
+//! Shared glow drawing helpers and cached paint callback replay.
+
 use eframe::egui::{self, epaint::PaintCallback, *};
 use std::{
     collections::HashMap,
@@ -43,6 +45,8 @@ fn callback_key(callback: &PaintCallback) -> usize {
     Arc::as_ptr(&callback.callback).cast::<()>() as usize
 }
 
+// Scene snapshots retain callbacks beyond the frame that created them.
+// Keep only weak glow data and discard entries after the callback is gone.
 pub(super) fn prune(ctx: &Context) {
     ctx.data_mut(|data| {
         data.get_temp_mut_or_default::<SceneGlows>(scene_glows_id())
@@ -214,6 +218,7 @@ impl Glow {
     }
 }
 
+/// Build glow quads from each glyph's atlas rectangle and draw the result.
 pub(super) fn text(p: &Painter, anchor: Pos2, galley: &egui::Galley, alpha: f32, compact: bool) {
     if alpha * p.opacity() <= 0.001 {
         return;
@@ -254,6 +259,7 @@ pub(super) fn text(p: &Painter, anchor: Pos2, galley: &egui::Galley, alpha: f32,
     .draw(p);
 }
 
+/// Draw a halo around the alpha mask of an icon texture.
 pub(super) fn icon(p: &Painter, rect: Rect, texture: &TextureHandle, alpha: f32) {
     let [width, height] = texture.size();
     let points_per_texel = rect.width() / width as f32;

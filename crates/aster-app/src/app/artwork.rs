@@ -1,3 +1,5 @@
+//! Artwork request tracking, background decoding, and texture caching.
+
 use super::*;
 
 pub(super) struct Artwork {
@@ -13,6 +15,7 @@ impl Artwork {
         #[cfg(not(target_arch = "wasm32"))]
         let image_tx = {
             let (send, receive) = crossbeam_channel::unbounded::<ImageJob>();
+            // Decode artwork off the UI thread, with a small fixed worker pool.
             for _ in 0..4 {
                 let tx = _tx.clone();
                 let rx = receive.clone();
@@ -45,6 +48,7 @@ impl Artwork {
         self.pending.len() < 12
     }
 
+    /// Keep cached textures alive while a transition scene still references them.
     pub(super) fn textures_used_at(&self, clock: f32) -> impl Iterator<Item = TextureHandle> + '_ {
         self.textures
             .values()
@@ -66,6 +70,7 @@ impl Artwork {
             self.failed.insert(key);
             return false;
         };
+        // Evict the least recently requested texture before growing past the cap.
         if self.textures.len() >= 640 {
             if let Some(oldest) = self
                 .textures

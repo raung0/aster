@@ -1,3 +1,5 @@
+//! Settings pages, language selection, and native controller setup.
+
 use super::*;
 
 impl App {
@@ -7,6 +9,7 @@ impl App {
             self.notify(e);
         }
     }
+
     pub(super) fn close_language_menu(&mut self) {
         if self.language_child.take().is_some() {
             self.language_index = self.language_focus[self.language_menu.unwrap_or(false) as usize];
@@ -17,14 +20,19 @@ impl App {
         self.language_drag = false;
         self.language_delta = 0.;
     }
+
     pub(super) fn language_choices(&self, sub: bool) -> Vec<String> {
-        let mut codes: Vec<String> = "ara bul ces chi dan deu dut ell eng fin fra heb hin hun ind ita jpn kor nor pol por ron rus spa swe tha tur ukr vie".split_whitespace().map(str::to_owned).collect();
+        let mut codes: Vec<String> = "ara bul ces chi dan deu dut ell eng fin fra heb hin hun ind ita jpn kor nor pol por ron rus spa swe tha tur ukr vie"
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
         if sub {
             codes.insert(0, "no".into());
         }
         codes.retain(|c| !self.language_priorities[sub as usize].contains(c));
         codes
     }
+
     pub(super) fn open_language_child(&mut self, sub: bool) {
         let k = sub as usize;
         self.language_focus[k] = self.language_index;
@@ -42,6 +50,7 @@ impl App {
         self.language_drag = false;
         self.language_delta = 0.;
     }
+
     pub(super) fn language_input(&mut self, g: &input::Gestures) {
         let Some(sub) = self.language_menu else {
             return;
@@ -98,6 +107,7 @@ impl App {
                 }
             };
             if self.language_drag && next != self.language_index {
+                // Reordering updates the saved priority list as each row moves.
                 self.language_priorities[k].swap(self.language_index, next);
                 self.save_languages();
             }
@@ -133,6 +143,7 @@ impl App {
             self.language_parent_scroll.target = self.language_index as f32;
         }
     }
+
     pub(super) fn language_label(code: &str) -> &str {
         match code {
             "no" => "off",
@@ -149,11 +160,13 @@ impl App {
             _ => code,
         }
     }
+
     pub(super) fn language_rows(&self, sub: bool) -> Vec<String> {
         let mut rows = self.language_priorities[sub as usize].clone();
         rows.push("add language".into());
         rows
     }
+
     pub(super) fn language_child_rows(&self, sub: bool) -> Vec<String> {
         if self.language_child == Some(LanguageChild::Remove) {
             vec!["remove".into(), "cancel".into()]
@@ -163,6 +176,7 @@ impl App {
             rows
         }
     }
+
     pub(super) fn settings_rows(&self) -> [(String, Action); DEVELOPER_SETTINGS_INDEX + 1] {
         [
             (format!("server: {}", self.server), Action::None),
@@ -220,6 +234,7 @@ impl App {
             self.settings_selection
         };
         let rows = self.settings_rows();
+        // The developer row is only shown in debug builds.
         let row_count = rows.len() - usize::from(!cfg!(debug_assertions));
         self.settings_scroll.target = (1..row_count)
             .find(|i| selected == Some(ui.id().with(("settings", *i))))

@@ -7,25 +7,45 @@ pub(crate) const TWO_FINGER_TAP_KEY: egui::Key = egui::Key::F13;
 /// is forwarded (notably mouse wheels and several Linux compositors).
 #[derive(Default)]
 pub struct Gestures {
+    /// Discrete keyboard, remote, and pointer actions for this frame.
     pub navigation: Navigation,
+    /// Accumulated pointer or touch movement in egui points.
     pub pan: Vec2,
+    /// Accumulated pinch scale change.
     pub zoom: f32,
+    /// Whether a continuous gesture is currently active.
     pub active: bool,
+    /// Whether the current gesture ended in this frame.
     pub released: bool,
+    /// Whether a touch contact ended in this frame.
     pub finger_released: bool,
+    /// Pointer velocity sampled at release, in points per second.
     pub pan_release_velocity: Vec2,
+    /// Release velocity for a vertically dragged sheet.
     pub sheet_velocity: Option<f32>,
+    /// Release velocity for a pinch gesture.
     pub pinch_velocity: Option<f32>,
+    /// Whether a back action was requested.
     pub back: bool,
+    /// Whether a horizontal transition swipe ended this frame.
     pub swipe_released: bool,
+    /// Whether a horizontal transition swipe is active.
     pub swipe_active: bool,
+    /// Whether the horizontal swipe was cancelled.
     pub swipe_cancelled: bool,
+    /// Whether the pinch gesture was cancelled.
     pub pinch_cancelled: bool,
+    /// Normalized horizontal transition movement.
     pub swipe_delta: f32,
+    /// Normalized horizontal transition velocity.
     pub swipe_velocity: f32,
+    /// Whether the menu gesture was recognized.
     pub menu: bool,
+    /// Vertical movement applied to a sheet.
     pub sheet_delta: f32,
+    /// Whether a sheet drag is active.
     pub sheet_active: bool,
+    /// Whether a sheet drag ended this frame.
     pub sheet_released: bool,
 }
 
@@ -35,17 +55,29 @@ pub struct Gestures {
 pub struct Navigation {
     /// Directional input expressed in normalized selection steps.
     pub direction: Vec2,
+    /// Whether the primary action is held.
     pub activate: bool,
+    /// Whether Enter or its equivalent is held.
     pub enter: bool,
+    /// Whether Enter was pressed this frame.
     pub enter_once: bool,
+    /// Whether Back/Escape was pressed this frame.
     pub back_once: bool,
+    /// Whether Space is held.
     pub space: bool,
+    /// Whether the primary pointer button was pressed this frame.
     pub pointer_pressed: bool,
+    /// Whether the primary pointer button is held.
     pub pointer_held: bool,
+    /// Whether the primary pointer button was released this frame.
     pub pointer_released: bool,
+    /// Whether any pointer button was pressed this frame.
     pub any_pointer_pressed: bool,
+    /// Whether the app currently has keyboard focus.
     pub focused: bool,
+    /// Current input time in seconds.
     pub time: f64,
+    /// Number key pressed this frame, if any.
     pub number: Option<u8>,
 }
 
@@ -91,6 +123,7 @@ impl Navigation {
     }
 }
 
+/// A normalized cardinal direction used by selection and transition logic.
 #[derive(Clone, Copy)]
 pub enum Direction {
     Up,
@@ -118,6 +151,7 @@ pub enum SwipeDirection {
     Right,
 }
 
+/// A vertical direction used when normalizing sheet drags.
 #[derive(Clone, Copy)]
 pub enum VerticalDirection {
     Up,
@@ -128,18 +162,25 @@ pub enum VerticalDirection {
 /// progress: one unit traverses the whole transition.
 #[derive(Clone, Copy, Debug)]
 pub struct TransitionGesture {
+    /// Signed movement in units where one traverses the full transition.
     pub delta: f32,
+    /// Optional release velocity in transition units per second.
     pub velocity: Option<f32>,
+    /// Whether the gesture is currently active.
     pub active: bool,
+    /// Whether the gesture ended in this sample.
     pub released: bool,
+    /// Whether the gesture was cancelled.
     pub cancelled: bool,
 }
 
 impl TransitionGesture {
+    /// Apply this sample's movement to an existing transition position.
     pub fn progress(self, t: f32) -> f32 {
         (t + self.delta).clamp(0., 1.)
     }
 
+    /// Use the supplied velocity or smooth a velocity estimate from movement.
     pub fn velocity(self, previous: f32, dt: f32) -> f32 {
         let weight = 1. - (-dt.max(0.001) / 0.035).exp();
         self.velocity
@@ -147,6 +188,7 @@ impl TransitionGesture {
             .clamp(-5., 5.)
     }
 
+    /// Decide whether a completed gesture should finish the transition.
     pub fn committed(self, t: f32, velocity: f32) -> bool {
         self.released && !self.cancelled && crate::motion::back_should_commit(t, velocity)
     }
@@ -228,6 +270,8 @@ impl SwipeDirection {
         }
     }
 }
+
+/// Converts egui and native gesture events into normalized app input samples.
 pub struct Adapter {
     idle: f32,
     moving: bool,
@@ -260,6 +304,7 @@ impl Default for Adapter {
 }
 impl Adapter {
     #[cfg(not(target_arch = "wasm32"))]
+    /// Supply the current phase and optional release velocity from the phone pad.
     pub fn phone_motion(&mut self, pinch: bool, velocity: Option<Vec2>) {
         self.phone_phase = Some(PhonePhase {
             pinch,
@@ -270,6 +315,7 @@ impl Adapter {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    /// End the matching phone gesture and preserve its cancellation state.
     pub fn phone_finish(&mut self, pinch: bool, cancelled: bool, velocity: Option<Vec2>) {
         if let Some(phase) = self
             .phone_phase
@@ -287,10 +333,12 @@ impl Adapter {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    /// Supply the pointer velocity recorded when the phone pad was released.
     pub fn phone_release(&mut self, velocity: Vec2) {
         self.phone_release = Some(velocity);
     }
 
+    /// Whether animation or gesture fallback state still needs frame updates.
     pub fn needs_tick(&self) -> bool {
         let native =
             self.moving || self.wheel_active || self.wheel_axis.is_some() || self.swipe_latched;
@@ -300,12 +348,20 @@ impl Adapter {
         native
     }
 
+    /// Read and normalize all input events for one application frame.
     pub fn read(&mut self, ctx: &egui::Context, dt: f32) -> Gestures {
         let (navigation, back, tab) = ctx.input(|i| {
             let once = |key| {
                 i.events.iter().any(|event| {
-                    matches!(event,
-                egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: pressed_key,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        } if *pressed_key == key
+                    )
                 })
             };
             let pointer_pressed = i.pointer.button_pressed(egui::PointerButton::Primary);
@@ -357,6 +413,8 @@ impl Adapter {
                 i.raw_scroll_delta,
             )
         });
+
+        // Native phase events distinguish a completed swipe from an idle timeout.
         let (scroll_phase, pinch_phase) = native_phases();
         #[cfg(not(target_arch = "wasm32"))]
         let phone_velocity = self.phone_phase.as_mut().and_then(|phone| {
@@ -407,6 +465,7 @@ impl Adapter {
         let pinch_velocity = phone_velocity
             .filter(|(pinch, _)| *pinch)
             .map(|(_, velocity)| velocity.x);
+        // Momentum belongs to touchpad scrolling and should not become UI motion.
         let wheel = if scroll_phase.momentum {
             Vec2::ZERO
         } else {
@@ -522,6 +581,7 @@ impl Adapter {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// Synthetic phase state used for gestures received from the phone controller.
 struct PhonePhase {
     pinch: bool,
     remaining: f32,

@@ -48,10 +48,14 @@ fn mask_row(input: VertexOutput, v: f32, step: f32, size: vec2f, neighbor_mix: v
         let uv = vec2f(origin + f32(x) * step, v);
         var coverage = mask_alpha(uv, input.bounds, size);
         if neighbor_mix.x > 0.0 {
-            coverage = max(coverage, neighbor_mix.x * mask_alpha(uv + input.neighbor_offsets.xy, input.left_bounds, size));
+            let left_uv = uv + input.neighbor_offsets.xy;
+            let left_coverage = mask_alpha(left_uv, input.left_bounds, size);
+            coverage = max(coverage, neighbor_mix.x * left_coverage);
         }
         if neighbor_mix.y > 0.0 {
-            coverage = max(coverage, neighbor_mix.y * mask_alpha(uv + input.neighbor_offsets.zw, input.right_bounds, size));
+            let right_uv = uv + input.neighbor_offsets.zw;
+            let right_coverage = mask_alpha(right_uv, input.right_bounds, size);
+            coverage = max(coverage, neighbor_mix.y * right_coverage);
         }
         row[x] = coverage;
     }

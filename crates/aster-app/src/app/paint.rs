@@ -1,12 +1,16 @@
+//! Reusable egui painting primitives and focus-aware text helpers.
+
 use super::glow;
 use eframe::egui::{self, *};
 
 pub(super) fn white(alpha: f32) -> Color32 {
     Color32::from_white_alpha((alpha.clamp(0., 1.) * 255.) as u8)
 }
+
 pub(super) fn black(alpha: f32) -> Color32 {
     Color32::from_black_alpha((alpha.clamp(0., 1.) * 255.) as u8)
 }
+
 pub(super) fn focus_glow(p: &Painter, id: Id, focused: bool) -> f32 {
     let ctx = p.ctx();
     let time = ctx.input(|i| i.time);
@@ -31,6 +35,7 @@ pub(super) fn focus_glow(p: &Painter, id: Id, focused: bool) -> f32 {
     }
     intensity * fade
 }
+
 pub(super) fn label(p: &Painter, pos: Pos2, text: &str, size: f32, alpha: f32, glow: bool) {
     label_with_id(
         p,
@@ -42,9 +47,11 @@ pub(super) fn label(p: &Painter, pos: Pos2, text: &str, size: f32, alpha: f32, g
         Id::new(("label-glow", text, size.round() as i32)),
     );
 }
+
 fn label_with_id(p: &Painter, pos: Pos2, text: &str, size: f32, alpha: f32, glow: bool, id: Id) {
     label_with_glow_mode(p, pos, text, size, alpha, glow, id, true);
 }
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn label_with_glow_mode(
     p: &Painter,
@@ -76,6 +83,7 @@ pub(super) fn label_with_glow_mode(
     );
     p.galley(anchor, galley, white(alpha * if glow { 1. } else { 0.92 }));
 }
+
 // Player controls use a quieter focus halo than the main navigation.
 pub(super) fn player_focus_label(
     p: &Painter,
@@ -92,6 +100,7 @@ pub(super) fn player_focus_label(
     glow::text(p, anchor, &galley, alpha * 0.25 * halo, false);
     p.galley(anchor, galley, color);
 }
+
 // Paint the caret independently of the text layout, at the galley's actual cursor.
 pub(super) fn input_text(
     p: &Painter,
@@ -118,6 +127,7 @@ pub(super) fn input_text(
     }
     p.galley(origin, galley, color);
 }
+
 pub(super) fn centered(p: &Painter, r: Rect, text: &str, size: f32, color: Color32) {
     p.text(
         r.center(),
@@ -127,6 +137,7 @@ pub(super) fn centered(p: &Painter, r: Rect, text: &str, size: f32, color: Color
         color,
     );
 }
+
 #[derive(Clone, Copy)]
 pub(super) struct MenuListWindow {
     ui: Id,
@@ -152,6 +163,7 @@ impl MenuListWindow {
     }
 
     pub(super) fn reveal(self, row: usize) -> usize {
+        // Keep adjacent episodes visible when the list is tall enough.
         let margin = usize::from(self.key == "episode" && self.count >= 3);
         self.offset
             .clamp(
@@ -162,6 +174,7 @@ impl MenuListWindow {
     }
 }
 
+/// Keep the current menu-list window in gesture focus and clamp its offset.
 pub(super) fn menu_list_window(
     ui: &Ui,
     key: &'static str,
@@ -216,6 +229,7 @@ impl GestureHit {
         self.activated
     }
 }
+
 pub(super) fn hit(ui: &mut Ui, r: Rect, id: impl std::hash::Hash) -> GestureHit {
     let id = ui.id().with(id);
     let key = GestureFocus::id();
@@ -254,6 +268,7 @@ pub(super) fn hit(ui: &mut Ui, r: Rect, id: impl std::hash::Hash) -> GestureHit 
         GestureHit { focused, activated }
     })
 }
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn row(
     ui: &mut Ui,
@@ -283,6 +298,7 @@ pub(super) fn row(
     );
     response.clicked()
 }
+
 // Keyboard focus uses contrast rather than the navigation text halo.
 pub(super) fn keyboard_key(
     ui: &mut Ui,
@@ -320,6 +336,7 @@ pub(super) fn keyboard_key(
     );
     response.clicked()
 }
+
 pub(super) fn gradient(p: &Painter, r: Rect, left: Color32, right: Color32, horizontal: bool) {
     let mut m = epaint::Mesh::default();
     let c = if horizontal {
@@ -345,6 +362,7 @@ pub(super) fn gradient(p: &Painter, r: Rect, left: Color32, right: Color32, hori
     m.indices.extend([0, 1, 2, 0, 2, 3]);
     p.add(Shape::mesh(m));
 }
+
 pub(super) fn tex_cover(p: &Painter, r: Rect, t: &TextureHandle, alpha: f32) {
     let sz = t.size_vec2();
     let ar = sz.x / sz.y.max(1.);
@@ -358,6 +376,7 @@ pub(super) fn tex_cover(p: &Painter, r: Rect, t: &TextureHandle, alpha: f32) {
     };
     p.image(t.id(), r, uv, white(alpha));
 }
+
 pub(super) fn tex_fit(p: &Painter, r: Rect, t: &TextureHandle, alpha: f32) {
     let size = t.size_vec2();
     let scale = (r.width() / size.x.max(1.)).min(r.height() / size.y.max(1.));
@@ -369,10 +388,12 @@ pub(super) fn tex_fit(p: &Painter, r: Rect, t: &TextureHandle, alpha: f32) {
     );
 }
 
+/// Paint the watched indicator using the shared playback check icon.
 pub(super) fn watched_check(p: &Painter, center: Pos2, size: f32, alpha: f32) {
     super::playback::lucide_player_icon(p, center, size, "check", white(alpha));
 }
 
+/// Paint playback progress as a partial circular ring.
 pub(super) fn resume_ring(
     p: &Painter,
     center: Pos2,

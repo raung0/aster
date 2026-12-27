@@ -1,6 +1,7 @@
 //! Frame-rate independent, critically damped spring and a toroidal poster lattice.
 const SLIDE_SPEED: f32 = 4.2;
 
+/// Move toward a target while limiting travel to `SLIDE_SPEED` units per second.
 pub fn follow_slide(position: f32, target: f32, dt: f32) -> f32 {
     let step = SLIDE_SPEED * dt.clamp(0., 0.1);
     position + (target - position).clamp(-step, step)
@@ -8,11 +9,16 @@ pub fn follow_slide(position: f32, target: f32, dt: f32) -> f32 {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
+    /// Current animated value.
     pub value: f32,
+    /// Destination value.
     pub target: f32,
+    /// Current velocity in value units per second.
     pub velocity: f32,
 }
+
 impl Spring {
+    /// Create a settled spring at `value`.
     pub fn new(value: f32) -> Self {
         Self {
             value,
@@ -20,9 +26,13 @@ impl Spring {
             velocity: 0.0,
         }
     }
+
+    /// Whether either the value or its velocity has not settled yet.
     pub fn is_moving(self) -> bool {
         self.value != self.target || self.velocity != 0.
     }
+
+    /// Advance the critically damped spring by `dt` using the given response rate.
     pub fn update(&mut self, dt: f32, rate: f32) {
         if !self.is_moving() {
             return;
@@ -42,6 +52,7 @@ impl Spring {
         *self = Self::new(v);
     }
 
+    /// Advance the spring while capping the per-frame travel for drag feedback.
     pub fn update_slide(&mut self, dt: f32, rate: f32) {
         let dt = dt.clamp(0., 0.1);
         if dt == 0. {
@@ -57,18 +68,24 @@ impl Spring {
         }
     }
 }
+
 /// Project a short release trajectory, rather than deciding on distance alone.
 pub fn back_should_commit(progress: f32, velocity: f32) -> bool {
     progress > 0.025 && (progress + velocity.clamp(-5., 5.) * 0.16) >= 0.5
 }
+
+/// Wrap a signed selection step around a collection of `count` items.
 pub fn wrap_selection(index: usize, step: i32, count: usize) -> usize {
     (index as i64 + i64::from(step)).rem_euclid(count.max(1) as i64) as usize
 }
 
+/// Choose a compact grid shape for a poster collection.
 pub fn dimensions(n: usize) -> (i32, i32) {
     let c = ((n.max(1) as f32 * 1.8).sqrt().ceil() as i32).max(1);
     (c, ((n.max(1) as i32 + c - 1) / c).max(1))
 }
+
+/// Map possibly out-of-range grid coordinates back to an item index.
 pub fn index(x: i32, y: i32, n: usize) -> usize {
     if n == 0 {
         return 0;
@@ -76,6 +93,8 @@ pub fn index(x: i32, y: i32, n: usize) -> usize {
     let (c, r) = dimensions(n);
     ((y.rem_euclid(r) * c + x.rem_euclid(c)) as usize) % n
 }
+
+/// Find the periodic copy of item `i` nearest the given lattice position.
 pub fn nearest(i: usize, n: usize, x: f32, y: f32) -> (f32, f32) {
     let (c, r) = dimensions(n);
     let bx = (i as i32 % c) as f32;
@@ -85,6 +104,7 @@ pub fn nearest(i: usize, n: usize, x: f32, y: f32) -> (f32, f32) {
         by + ((y - by) / r as f32).round() * r as f32,
     )
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

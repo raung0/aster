@@ -6,6 +6,8 @@ use std::{
     ffi::{c_char, c_int, c_void, CString},
     ptr,
 };
+
+// These layouts and function signatures mirror the libmpv C render API.
 #[repr(C)]
 struct Param {
     kind: c_int,
@@ -50,7 +52,10 @@ struct Api {
     update: Update,
     free: Free,
 }
+
 impl Api {
+    // Resolve every required symbol before constructing a Core so the worker
+    // never starts with a partially usable libmpv API table.
     unsafe fn open() -> Result<Self, String> {
         let defaults = [
             "libmpv.so.2",
@@ -101,6 +106,8 @@ impl Api {
         Err(format!("libmpv not found. Install libmpv 0.35+ ({last})"))
     }
 }
+
+/// Owns the mpv handles and software-render buffer on the player worker.
 struct Core {
     api: Api,
     handle: Handle,
@@ -122,6 +129,7 @@ struct Core {
     display_assertion: Option<u32>,
 }
 impl Core {
+    // Core and all libmpv handles stay on the worker thread for their lifetime.
     pub fn new(volume: f64) -> Result<Self, String> {
         unsafe {
             let api = Api::open()?;
@@ -189,6 +197,7 @@ impl Core {
             })
         }
     }
+    /// Queue a command for libmpv, rejecting arguments that contain NUL bytes.
     pub fn cmd(&self, args: &[&str]) -> Result<(), String> {
         let strings = args
             .iter()
@@ -203,6 +212,7 @@ impl Core {
             Ok(())
         }
     }
+    /// Stop the previous stream and begin loading a new direct-play URL.
     pub fn load(&mut self, url: &str, start: f64, trailer: bool) -> Result<(), String> {
         // Discard pending events from the previous stream before accepting a new one.
         self.cmd(&["stop"])?;
@@ -224,6 +234,7 @@ impl Core {
         }
         result
     }
+
     fn keep_display_awake(&mut self, awake: bool) {
         #[cfg(target_os = "macos")]
         {
@@ -282,6 +293,7 @@ impl Core {
         #[cfg(not(target_os = "macos"))]
         let _ = awake;
     }
+    /// Stop playback and release display-awake state and the current texture.
     pub fn stop(&mut self) {
         self.keep_display_awake(false);
         self.opening = false;
@@ -290,9 +302,11 @@ impl Core {
         self.loaded = false;
         self.ended = false;
     }
+
     pub fn seek(&mut self, sec: f64) {
         let _ = self.cmd(&["seek", &sec.max(0.).to_string(), "absolute+exact"]);
     }
+
     fn string(&self, name: &str) -> Option<String> {
         let name = CString::new(name).ok()?;
         let mut value: *mut c_char = ptr::null_mut();
@@ -314,6 +328,7 @@ impl Core {
             Some(result)
         }
     }
+
     pub fn track_language(&self, subtitles: bool, id: &str) -> Option<String> {
         if id == "no" {
             return Some("no".into());
@@ -331,6 +346,7 @@ impl Core {
         }
         None
     }
+
     pub fn tracks(&self, subtitles: bool) -> Tracks {
         let kind = if subtitles { "sub" } else { "audio" };
         let current = self
@@ -359,6 +375,7 @@ impl Core {
         }
         rows
     }
+
     fn number(&self, name: &str) -> Option<f64> {
         let mut x = 0f64;
         let name = CString::new(name).ok()?;
@@ -372,6 +389,7 @@ impl Core {
         } >= 0)
             .then_some(x)
     }
+
     fn flag(&self, name: &str) -> Option<bool> {
         let mut x = 0i32;
         let name = CString::new(name).ok()?;
@@ -385,6 +403,7 @@ impl Core {
         } >= 0)
             .then_some(x != 0)
     }
+
     fn poll_events(&mut self) {
         loop {
             let e = unsafe { (self.api.wait)(self.handle, 0.) };
@@ -436,6 +455,7 @@ impl Core {
             }
         }
     }
+    /// Poll events and upload a new software-rendered frame when needed.
     pub fn tick(&mut self, ctx: &egui::Context, width: usize, height: usize) -> bool {
         self.poll_events();
         if self.last_poll.elapsed().as_millis() >= 100 {
@@ -550,6 +570,7 @@ enum Work {
     Stop(u64),
     Command(Vec<String>),
 }
+/// Native libmpv player controlled through a dedicated worker thread.
 pub struct Player {
     tx: mpsc::Sender<Work>,
     shared: Arc<Mutex<Snapshot>>,
@@ -566,6 +587,7 @@ pub struct Player {
     track_state: Arc<TrackState>,
 }
 impl Player {
+    /// Start the libmpv worker and create the UI-side state mirror.
     pub fn new(ctx: &egui::Context, volume: f64) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Snapshot::default()));
@@ -700,6 +722,7 @@ impl Player {
             track_state: Arc::default(),
         })
     }
+    /// Publish the target render dimensions and copy the latest worker snapshot.
     pub fn tick(&mut self, width: usize, height: usize) {
         self.dimensions
             .store(((width as u64) << 32) | height as u64, Ordering::Relaxed);
@@ -717,11 +740,13 @@ impl Player {
             self.track_state.clone_from(&s.track_state);
         }
     }
+    /// Queue a command for the worker thread.
     pub fn cmd(&self, args: &[&str]) -> Result<(), String> {
         self.tx
             .send(Work::Command(args.iter().map(|s| s.to_string()).collect()))
             .map_err(|e| e.to_string())
     }
+    /// Queue a stream load and invalidate snapshots from the previous stream.
     pub fn load(&mut self, url: &str, start: f64, trailer: bool) -> Result<(), String> {
         self.generation = self.generation.wrapping_add(1);
         self.texture = None;
@@ -736,6 +761,7 @@ impl Player {
             .send(Work::Load(self.generation, url.into(), start, trailer))
             .map_err(|e| e.to_string())
     }
+    /// Stop the active stream and invalidate its outstanding worker snapshot.
     pub fn stop(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.texture = None;
@@ -743,24 +769,30 @@ impl Player {
         self.ended = false;
         let _ = self.tx.send(Work::Stop(self.generation));
     }
+    /// Seek to an absolute playback position in seconds.
     pub fn seek(&mut self, sec: f64) {
         let _ = self.cmd(&["seek", &sec.max(0.).to_string(), "absolute+exact"]);
     }
+    /// Seek relative to the current playback position.
     pub fn relative(&mut self, sec: f64) {
         let _ = self.cmd(&["seek", &sec.to_string(), "relative"]);
     }
+    /// Toggle pause state on the worker thread.
     pub fn toggle(&mut self) {
         let _ = self.cmd(&["cycle", "pause"]);
     }
+    /// Clamp volume to the libmpv range and update local state on success.
     pub fn set_volume(&mut self, v: f64) {
         let v = v.clamp(0., 100.);
         if self.cmd(&["set", "volume", &v.to_string()]).is_ok() {
             self.volume = v;
         }
     }
+    /// Return the latest audio or subtitle tracks from the worker snapshot.
     pub fn tracks(&self, sub: bool) -> Tracks {
         self.track_state.tracks[sub as usize].clone()
     }
+    /// Look up the cached language code for an audio or subtitle track.
     pub fn track_language(&self, sub: bool, id: &str) -> Option<String> {
         if id == "no" {
             Some("no".into())
@@ -768,6 +800,7 @@ impl Player {
             self.track_state.languages[sub as usize].get(id).cloned()
         }
     }
+    /// Select a track matching a saved language preference, if one is present.
     pub fn restore_language(&self, sub: bool, language: &str) -> bool {
         let property = if sub { "sid" } else { "aid" };
         if language == "no" {

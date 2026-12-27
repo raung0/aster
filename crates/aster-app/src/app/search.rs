@@ -1,3 +1,5 @@
+//! Search and filter page rendering and interaction.
+
 use super::{
     paint::{label_with_glow_mode, menu_list_window},
     *,
@@ -107,6 +109,7 @@ impl App {
         }
         a
     }
+
     pub(super) fn filter_ui(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
         let t = self.sheet.value.clamp(0., 1.);
         let y = r.top() + (1. - t) * r.height();
@@ -192,6 +195,7 @@ impl App {
             }
             top += 57. * s;
         }
+        // Keep filter rows above the on-screen keyboard as it slides into view.
         let bottom = (r.bottom() - 20. * s).min(self.keyboard_area(r, s).top() - 10. * s);
         let step = 31. * s;
         let count = ((bottom - top) / step).floor().max(0.) as usize;
@@ -234,6 +238,7 @@ impl App {
                     .iter()
                     .flat_map(|item| &item.genres)
                     .collect::<Vec<_>>();
+                // Sorting makes duplicate genre names adjacent for deduplication.
                 genres.sort_unstable();
                 genres.dedup();
                 self.list_offset = window(ui, "genre", genres.len(), self.list_offset);

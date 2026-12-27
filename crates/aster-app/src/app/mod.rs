@@ -1,3 +1,5 @@
+//! Application state and page orchestration for the native and web clients.
+
 mod artwork;
 mod browse;
 mod controls;
@@ -83,12 +85,14 @@ enum Page {
     KeyboardTest,
     Playing,
 }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
     Search,
     Genres,
     Lists,
 }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     #[cfg(not(target_arch = "wasm32"))]
@@ -98,6 +102,7 @@ enum Field {
     Search,
     Test,
 }
+
 #[derive(Clone)]
 enum Action {
     Menu(usize),
@@ -134,6 +139,7 @@ enum Action {
     Zoom(f32),
     None,
 }
+
 type TrackPopup = (bool, usize, Vec<(String, String, bool)>);
 
 #[derive(Clone, Copy)]
@@ -156,11 +162,14 @@ struct OverviewMenu {
     focus: Option<Id>,
 }
 
+/// Persistent UI, navigation, session, and playback state for the application.
 pub(crate) struct App {
     scenes: TransitionScenes,
     scrub: ScrubState,
     resume: ResumeShelf,
     keyboard_state: KeyboardState,
+
+    // Platform-specific controls and settings overlays.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) phone: Option<crate::phone::Controller>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -176,6 +185,8 @@ pub(crate) struct App {
     controller_qr_slide: Spring,
     #[cfg(target_arch = "wasm32")]
     pub(crate) pointer_lock: Option<crate::web_pointer::PointerLock>,
+
+    // Authentication and library data.
     page: Page,
     filter: Filter,
     filter_from: Page,
@@ -196,6 +207,8 @@ pub(crate) struct App {
     filter_cards: Vec<(Item, Rect, f32)>,
     filter_from_cards: Vec<(Item, Rect, f32)>,
     filter_started: f32,
+
+    // Library navigation and grid selection.
     library_history: Vec<LibraryPage>,
     grid_key: Option<String>,
     grid_positions: HashMap<String, GridPosition>,
@@ -223,6 +236,8 @@ pub(crate) struct App {
     favorite_only: bool,
     genre: Option<String>,
     expanded: bool,
+
+    // Animated page, grid, sheet, and menu transitions.
     x: Spring,
     y: Spring,
     zoom: Spring,
@@ -265,6 +280,8 @@ pub(crate) struct App {
     menu_scroll: Spring,
     settings_scroll: Spring,
     settings_selection: Option<Id>,
+
+    // Language editor state, including retained focus and slide transitions.
     language_menu: Option<bool>,
     language_child: Option<LanguageChild>,
     language_index: usize,
@@ -284,11 +301,15 @@ pub(crate) struct App {
     language_delta: f32,
     language_priorities: [Vec<String>; 2],
     page_forward: bool,
+
+    // Player controls and current playback session.
     playback_pan: Vec2,
     playback_axis: Option<bool>,
     player_focus: usize,
     track_popup: Option<TrackPopup>,
     volume_active: bool,
+
+    // Platform runtime, async requests, artwork, and player resources.
     #[cfg(target_arch = "wasm32")]
     context: Context,
     last: Instant,
@@ -319,7 +340,9 @@ pub(crate) struct App {
     status: String,
     status_at: f32,
 }
+
 impl App {
+    /// Create a fresh application state and start background resource workers.
     pub(crate) fn new(context: &Context) -> Self {
         let icon_context = context.clone();
         platform::background(move || {
@@ -513,6 +536,7 @@ impl App {
             status_at: 0.,
         }
     }
+
     fn notify(&mut self, s: impl Into<String>) {
         self.status = s.into();
         self.status_at = self.clock;

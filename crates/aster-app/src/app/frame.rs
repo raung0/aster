@@ -1,6 +1,9 @@
+//! Page transition state and scene capture/replay helpers.
+
 use super::*;
 
 impl App {
+    /// Choose whether to animate between pages or keep shared live content in place.
     pub(super) fn start_page_transition(&mut self, from: Page) {
         fn depth(page: Page) -> i32 {
             match page {
@@ -26,6 +29,7 @@ impl App {
         let forward = depth(self.page) > depth(from);
         if forward {
             self.scenes.parents.push((from, self.scenes.last.clone()));
+            // Keep only a short navigation history so old scene textures can be dropped.
             if self.scenes.parents.len() > 8 {
                 self.scenes.parents.remove(0);
             }
@@ -78,6 +82,8 @@ impl App {
         if let Some((_, texture)) = &self.controller_qr {
             self.scenes.last.textures.push(texture.clone());
         }
+        // Snapshot shapes retain texture IDs, so keep handles for every image
+        // that may still be referenced while the outgoing page is painted.
         self.scenes
             .last
             .textures
@@ -211,6 +217,8 @@ impl App {
 pub(super) fn scene_scale(viewport: Rect, scale: f32) -> emath::TSTransform {
     emath::TSTransform::new(viewport.center().to_vec2() * (1. - scale), scale)
 }
+
+/// Paint a saved page scene using the same transform and opacity as its transition.
 fn paint_scene(
     p: &Painter,
     viewport: Rect,

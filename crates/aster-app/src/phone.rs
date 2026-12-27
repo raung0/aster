@@ -1,3 +1,5 @@
+//! Native phone touchpad server and its input event bridge.
+
 use std::{
     collections::VecDeque,
     io,
@@ -76,6 +78,7 @@ struct ServerState {
 }
 
 pub(crate) struct Controller {
+    /// First local address discovered for the touchpad server.
     pub url: String,
     port: u16,
     token: String,
@@ -85,6 +88,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
+    /// Start the authenticated local HTTP server and its input worker.
     pub fn start(ctx: &egui::Context) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         listener.set_nonblocking(true)?;
@@ -147,6 +151,7 @@ impl Controller {
         })
     }
 
+    /// Return reachable IPv4 URLs for the phone touchpad.
     pub fn urls(&self) -> io::Result<Vec<String>> {
         let mut addresses = if_addrs::get_if_addrs()?
             .into_iter()
@@ -164,6 +169,7 @@ impl Controller {
             .collect())
     }
 
+    /// Translate queued phone packets into egui events for the next app frame.
     pub fn read(
         &mut self,
         ctx: &egui::Context,
@@ -292,6 +298,7 @@ fn delta(x: f32, y: f32) -> Vec2 {
     Vec2::new(x.clamp(-512., 512.), y.clamp(-512., 512.))
 }
 
+// Serve the page only through its unguessable path token.
 async fn page(
     Path(token): Path<String>,
     State(state): State<std::sync::Arc<ServerState>>,
@@ -310,6 +317,7 @@ async fn page(
         .into_response()
 }
 
+// Bound packet batches before enqueueing them so one request cannot monopolize a frame.
 async fn input(
     Path(token): Path<String>,
     State(state): State<std::sync::Arc<ServerState>>,

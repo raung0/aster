@@ -1,3 +1,5 @@
+//! Playback overlay rendering, controls, and session-level track preferences.
+
 use super::{paint::player_focus_label, *};
 
 impl App {
@@ -310,6 +312,7 @@ fn clock_time(t: f64) -> String {
     }
 }
 
+/// Preload the small set of icons used by the playback overlay.
 pub(super) fn preload_player_icons(ctx: &Context) {
     fn load(ctx: &Context, name: &'static str, svg: &str) {
         let svg = svg.replace("currentColor", "white");
@@ -421,6 +424,7 @@ fn player_menu_rect(r: Rect, anchor: f32, width: f32, height: f32, s: f32) -> Re
         vec2(width, height),
     )
 }
+
 fn player_icon_glow(p: &Painter, center: Pos2, size: f32, name: &str, alpha: f32) {
     if let Some(texture) = player_icon_texture(p, name) {
         glow::icon(
@@ -457,6 +461,8 @@ impl App {
     fn track_preferences() -> HashMap<String, String> {
         platform::load("series-tracks.json").unwrap_or_default()
     }
+
+    /// Save a track language for this user, server, series, and track type.
     pub(super) fn remember_track(&self, subtitles: bool, language: String) -> Result<(), String> {
         let Some(key) = self.series_track_key(subtitles) else {
             return Ok(());
@@ -564,6 +570,7 @@ impl App {
                 let start_worker = {
                     let mut queue = reports.borrow_mut();
                     queue.push_back(report);
+                    // Start one worker when the queue transitions from idle to nonempty.
                     queue.len() == 1
                 };
                 if start_worker {
@@ -630,6 +637,7 @@ impl App {
                 p.seek(self.scrub.target);
             }
         }
+        // Resume only when scrubbing temporarily paused a previously playing video.
         if std::mem::take(&mut self.scrub.resume) {
             if let Some(p) = &mut self.player {
                 if p.cmd(&["set", "pause", "no"]).is_ok() {

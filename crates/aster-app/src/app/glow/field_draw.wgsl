@@ -5,7 +5,11 @@ struct VertexOutput {
 };
 
 @vertex
-fn vertex(@location(0) position: vec2f, @location(1) grid: vec2f, @location(2) compositing: vec3f) -> VertexOutput {
+fn vertex(
+    @location(0) position: vec2f,
+    @location(1) grid: vec2f,
+    @location(2) compositing: vec3f,
+) -> VertexOutput {
     return VertexOutput(vec4f(position, 0.0, 1.0), grid, compositing);
 }
 

@@ -1,8 +1,11 @@
+//! Browser pointer-lock handling for relative mouse movement.
+
 use eframe::egui::{self, Event, RawInput, Vec2};
 use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::{closure::Closure, JsCast};
 use web_sys::{Document, HtmlCanvasElement, MouseEvent, PointerEvent};
 
+/// Owns browser listeners that convert pointer-lock motion into egui input.
 pub struct PointerLock {
     canvas: HtmlCanvasElement,
     document: Document,
@@ -12,6 +15,7 @@ pub struct PointerLock {
 }
 
 impl PointerLock {
+    /// Install listeners that request pointer lock and collect relative motion.
     pub fn install(canvas: HtmlCanvasElement, ctx: &egui::Context) -> Option<Self> {
         let document = canvas.owner_document()?;
         let capture_canvas = canvas.clone();
@@ -32,6 +36,7 @@ impl PointerLock {
         let ctx = ctx.clone();
         let movement = Closure::<dyn FnMut(MouseEvent)>::new(move |event: MouseEvent| {
             if locked(&movement_document, &movement_canvas) {
+                // Multiple browser events can arrive before egui consumes a frame.
                 pending.set(
                     pending.get()
                         + egui::vec2(event.movement_x() as f32, event.movement_y() as f32),
@@ -63,10 +68,12 @@ impl PointerLock {
         Some(lock)
     }
 
+    /// Whether this canvas currently owns the browser pointer lock.
     pub fn locked(&self) -> bool {
         locked(&self.document, &self.canvas)
     }
 
+    /// Replace stationary pointer events with accumulated relative motion.
     pub fn update_input(&self, ctx: &egui::Context, input: &mut RawInput) {
         let motion = self.motion.replace(Vec2::ZERO);
         if self.locked() {

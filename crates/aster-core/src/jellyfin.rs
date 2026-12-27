@@ -1,3 +1,5 @@
+//! Jellyfin API models, session persistence, and HTTP operations.
+
 #[cfg(not(target_arch = "wasm32"))]
 use reqwest::blocking::Client;
 use reqwest::header::AUTHORIZATION;
@@ -22,15 +24,20 @@ macro_rules! io {
 }
 use url::Url;
 
+/// Result type used by the Jellyfin client, with readable API error messages.
 pub type Result<T> = std::result::Result<T, String>;
+
+/// Per-user playback and favorite state returned with a media item.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct UserData {
+    /// Resume position in Jellyfin's 100 ns ticks.
     pub playback_position_ticks: i64,
     pub played_percentage: Option<f64>,
     pub played: bool,
     pub is_favorite: bool,
 }
+/// A media item or library container returned by Jellyfin.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Item {
@@ -59,10 +66,13 @@ pub struct Item {
     pub series_id: Option<String>,
     pub collection_type: Option<String>,
 }
+
 impl Item {
+    /// Whether Jellyfin supplied a primary artwork image for this item.
     pub fn has_primary(&self) -> bool {
         self.image_tags.contains_key("Primary")
     }
+    /// Whether this item can contain browsable child items.
     pub fn container(&self) -> bool {
         matches!(
             self.kind.as_str(),
@@ -75,6 +85,7 @@ impl Item {
                 | "BoxSet"
         )
     }
+    /// Build the compact year, rating, and runtime string shown in the UI.
     pub fn metadata(&self) -> String {
         [
             self.production_year.map(|x| x.to_string()),
@@ -88,6 +99,7 @@ impl Item {
         .join("  ·  ")
     }
 }
+/// Authenticated Jellyfin client configured for a server and user.
 #[derive(Clone)]
 pub struct Jellyfin {
     base: Url,
@@ -96,6 +108,7 @@ pub struct Jellyfin {
     token: String,
     device: String,
 }
+/// Persisted account credentials and server information.
 #[derive(Serialize, Deserialize)]
 pub struct SavedSession {
     pub server: String,
@@ -134,6 +147,7 @@ impl SavedSession {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
+            // Keep the access token readable only by the current user.
             options.mode(0o600);
         }
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -198,6 +212,7 @@ where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de> + Default,
 {
+    // Jellyfin sometimes sends null for collections; normalize those to empty defaults.
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
@@ -253,6 +268,8 @@ impl Jellyfin {
             device,
         })
     }
+
+    /// Rebuild a client from a previously saved session.
     pub fn restore(saved: SavedSession) -> Result<Self> {
         let mut s = Self::client(&saved.server)?;
         s.user = saved.user;
@@ -260,6 +277,7 @@ impl Jellyfin {
         s.device = saved.device;
         Ok(s)
     }
+    /// Return the current server and credentials in persistable form.
     pub fn saved(&self, username: &str) -> SavedSession {
         SavedSession {
             server: self.base.to_string(),
@@ -269,6 +287,7 @@ impl Jellyfin {
             device: self.device.clone(),
         }
     }
+    /// Authenticate with a server and create a client for the returned user.
     pub async fn connect(server: &str, username: &str, password: &str) -> Result<Self> {
         let mut s = Self::client(server)?;
         let response = io!(s
@@ -338,15 +357,18 @@ impl Jellyfin {
         .map_err(|e| e.without_url().to_string())?;
         Ok(())
     }
+    /// Invalidate this client's server session.
     pub async fn logout(&self) -> Result<()> {
         self.post("Sessions/Logout", json!({})).await
     }
+    /// Fetch the libraries visible to the authenticated user.
     pub async fn libraries(&self) -> Result<Vec<Item>> {
         Ok(self
             .get::<Items>(&format!("Users/{}/Views", self.user), &[])
             .await?
             .items)
     }
+    /// Fetch all video items in the user's continue-watching list.
     pub async fn resume_items(&self) -> Result<Vec<Item>> {
         let mut items = Vec::new();
         loop {
@@ -365,6 +387,7 @@ impl Jellyfin {
                 .await?;
             let count = page.items.len();
             items.extend(page.items);
+            // Stop on either the reported total or a short page when no total is provided.
             if count == 0
                 || (page.total_record_count > 0 && items.len() >= page.total_record_count)
                 || (page.total_record_count == 0 && count < 200)
@@ -373,6 +396,7 @@ impl Jellyfin {
             }
         }
     }
+    /// Fetch a paginated collection, optionally scoped to a parent and item types.
     pub async fn collection(&self, parent: Option<&str>, types: &str) -> Result<Vec<Item>> {
         let mut result = Vec::new();
         let mut offset = 0;
@@ -410,9 +434,11 @@ impl Jellyfin {
         }
         Ok(result)
     }
+    /// Fetch the seasons belonging to a series.
     pub async fn seasons(&self, series: &str) -> Result<Vec<Item>> {
         self.show_items(&format!("Shows/{series}/Seasons")).await
     }
+    /// Fetch the episodes belonging to a series.
     pub async fn episodes(&self, series: &str) -> Result<Vec<Item>> {
         self.show_items(&format!("Shows/{series}/Episodes")).await
     }
@@ -441,6 +467,7 @@ impl Jellyfin {
         }
         Ok(result)
     }
+    /// Fetch trailers associated with an item.
     pub async fn trailers(&self, id: &str) -> Result<Vec<Item>> {
         self.get(
             &format!("Items/{id}/LocalTrailers"),
@@ -448,6 +475,7 @@ impl Jellyfin {
         )
         .await
     }
+    /// Fetch and decode the trickplay preview frame nearest a playback time.
     pub async fn trickplay_preview(&self, id: &str, second: i64) -> Result<image::RgbaImage> {
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
@@ -522,6 +550,7 @@ impl Jellyfin {
                 .to_image(),
         )
     }
+    /// Fetch an item's artwork, optionally selecting a backdrop or parent image.
     pub async fn image(
         &self,
         id: &str,
@@ -557,6 +586,7 @@ impl Jellyfin {
                         .ok()
                         .and_then(|time| time.elapsed().ok())
                         .is_some_and(|age| age < Duration::from_secs(86400));
+                // Tagged artwork is immutable by tag; untagged URLs expire daily.
                 if fresh {
                     if let Ok(bytes) = std::fs::read(path) {
                         if let Ok(img) = image::load_from_memory(&bytes) {
@@ -594,6 +624,7 @@ impl Jellyfin {
         }
         Ok(decoded)
     }
+    /// Build a direct-play URL for an item using this client's access token.
     pub fn stream(&self, item: &Item) -> Result<String> {
         let media = if item.kind == "Audio" {
             "Audio"
@@ -606,19 +637,32 @@ impl Jellyfin {
             .append_pair("api_key", &self.token);
         Ok(url.to_string())
     }
+    /// Report playback position and state to Jellyfin.
     pub async fn report(&self, event: &str, item: &Item, seconds: f64, paused: bool) -> Result<()> {
         let path = match event {
             "start" => "Sessions/Playing",
             "stop" => "Sessions/Playing/Stopped",
             _ => "Sessions/Playing/Progress",
         };
-        self.post(path,json!({"ItemId":item.id,"PositionTicks":(seconds.max(0.)*10_000_000.) as i64,"IsPaused":paused,"CanSeek":true,"PlayMethod":"DirectPlay"})).await
+        self.post(
+            path,
+            json!({
+                "ItemId": item.id,
+                "PositionTicks": (seconds.max(0.) * 10_000_000.) as i64,
+                "IsPaused": paused,
+                "CanSeek": true,
+                "PlayMethod": "DirectPlay",
+            }),
+        )
+        .await
     }
+    /// Toggle an item's favorite state on the server.
     pub async fn favorite(&self, item: &Item) -> Result<()> {
         self.toggle_item_flag(item, "FavoriteItems", item.user_data.is_favorite)
             .await
     }
 
+    /// Toggle an item's played state on the server.
     pub async fn watched(&self, item: &Item) -> Result<()> {
         self.toggle_item_flag(item, "PlayedItems", item.user_data.played)
             .await

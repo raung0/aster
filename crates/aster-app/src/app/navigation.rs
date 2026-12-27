@@ -1,6 +1,9 @@
+//! Page navigation, back handling, and state reset operations.
+
 use super::*;
 
 impl App {
+    /// Handle Back from the most local open interaction outward to its page.
     pub(super) fn back(&mut self, ctx: &Context) {
         self.back_tracking = false;
         self.back_swipe = false;
@@ -74,6 +77,7 @@ impl App {
                 self.page = self.filter_from;
             }
             Page::Grid => {
+                // Invalidate any outstanding item request before restoring the parent grid.
                 self.remember_grid();
                 self.request += 1;
                 self.busy = false;
@@ -107,11 +111,14 @@ impl App {
             Page::Login => {}
         }
     }
+
+    /// Resolve a menu index that falls after the library entries.
     pub(super) fn menu_submenu_at(&self, index: usize) -> Option<Page> {
         MENU_SUBMENUS
             .get(index.checked_sub(self.libraries.len())?)
             .map(|&(page, _)| page)
     }
+
     pub(super) fn action(&mut self, ctx: &Context, a: Action) {
         if !matches!(a, Action::None) {
             ctx.request_repaint();

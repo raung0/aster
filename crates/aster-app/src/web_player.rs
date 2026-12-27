@@ -1,7 +1,10 @@
+//! Browser video playback and frame upload into egui textures.
+
 use eframe::egui;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlVideoElement};
 
+/// Browser-backed video player that uploads frames into an egui texture.
 pub struct Player {
     context: egui::Context,
     video: HtmlVideoElement,
@@ -88,6 +91,7 @@ impl Player {
         Ok(())
     }
 
+    /// Replace the current source and begin playback, optionally seeking on load.
     pub fn load(&mut self, url: &str, start: f64, trailer: bool) -> Result<(), String> {
         self.stop();
         self.play_error = Default::default();
@@ -154,6 +158,7 @@ impl Player {
         if source_w == 0 || source_h == 0 || width == 0 || height == 0 {
             return;
         }
+        // Bound canvas uploads to 1280×720 while preserving the requested aspect.
         let scale = (1280. / width as f64).min(720. / height as f64).min(1.);
         let w = (width as f64 * scale).round().max(1.) as u32;
         let h = (height as f64 * scale).round().max(1.) as u32;
@@ -161,6 +166,8 @@ impl Player {
         let presented = quality
             .total_video_frames()
             .saturating_sub(quality.dropped_video_frames());
+        // Prefer the browser's presented-frame counter, falling back to time for
+        // engines that do not expose a useful count.
         let unchanged = if presented > 0 {
             self.last_frame_count == Some(presented)
         } else {
@@ -216,6 +223,7 @@ impl Player {
         }
     }
 
+    /// Seek relative to the most recently sampled playback position.
     pub fn relative(&mut self, seconds: f64) {
         self.seek(self.position + seconds);
     }
@@ -282,6 +290,7 @@ impl Player {
             .collect()
     }
 
+    /// Return browser track IDs, labels, and selection state for the UI menu.
     pub fn tracks(&self, subtitles: bool) -> Vec<(String, String, bool)> {
         let mut rows: Vec<_> = self
             .track_objects(subtitles)
@@ -333,6 +342,7 @@ impl Player {
             .is_some_and(|index| self.cmd(&["set", kind, &index.to_string()]).is_ok())
     }
 
+    /// Collect visible text from active browser subtitle cues.
     pub fn subtitles(&self) -> String {
         self.track_objects(true)
             .iter()
@@ -349,6 +359,8 @@ impl Player {
     }
 }
 
+// HTMLMediaElement exposes different track objects by browser, so access the
+// optional properties through Reflect instead of requiring a fixed JS type.
 fn property(value: &JsValue, key: &str) -> JsValue {
     if !value.is_object() {
         return JsValue::UNDEFINED;

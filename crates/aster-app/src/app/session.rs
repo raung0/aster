@@ -1,6 +1,10 @@
+//! Background request messages and session restoration.
+
 use super::*;
 
 pub(super) type JResult<T> = Result<T, String>;
+
+/// Results returned from asynchronous network, artwork, and player requests.
 pub(super) enum Reply {
     #[cfg(target_arch = "wasm32")]
     ConfiguredServer(Option<String>),
@@ -17,6 +21,7 @@ pub(super) enum Reply {
     Playlists(u64, JResult<Vec<Item>>),
 }
 impl App {
+    /// Run a request on a native worker thread and wake egui when it completes.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn job(
         &self,
@@ -31,6 +36,7 @@ impl App {
         });
     }
 
+    /// Run a request on the browser task queue and wake egui when it completes.
     #[cfg(target_arch = "wasm32")]
     pub(super) fn job(
         &self,
@@ -152,6 +158,7 @@ impl App {
                         Err(_) => self.resume.failed = true,
                     }
                 }
+                // Ignore older library responses after a newer navigation request.
                 Reply::Items(id, r) if id == self.request => {
                     self.busy = false;
                     match r {
@@ -238,6 +245,7 @@ impl App {
             ctx.request_repaint();
         }
     }
+
     pub(super) fn logout(&mut self, ctx: &Context) {
         if jellyfin::SavedSession::forget().is_err() {
             self.notify("Could not remove saved session");

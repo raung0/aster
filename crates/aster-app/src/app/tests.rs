@@ -1,5 +1,8 @@
+//! Regression tests for page navigation, input handling, and screen layout.
+
 use super::*;
 
+/// A small series item with enough metadata to exercise browsing layouts.
 fn sample() -> Item {
     Item {
         id: "sample".to_owned(),
@@ -10,6 +13,7 @@ fn sample() -> Item {
         ..Default::default()
     }
 }
+
 #[test]
 fn filter_and_details_without_server() {
     let ctx = Context::default();
@@ -30,6 +34,7 @@ fn filter_and_details_without_server() {
     app.back(&ctx);
     assert!(app.page == Page::Grid);
 }
+
 #[test]
 fn grid_shortcuts_preserve_position_and_down_wraps() {
     let ctx = Context::default();
@@ -850,6 +855,7 @@ fn quit_menu_scroll_stops_at_edges_and_keyboard_wraps() {
     assert_eq!(app.quit_index, 1);
 }
 
+/// Build one press-and-release cycle for a keyboard navigation key.
 fn menu_key(key: Key) -> RawInput {
     RawInput {
         events: [true, false]

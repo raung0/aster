@@ -1,6 +1,9 @@
+//! On-screen keyboard layout, editing, and directional focus handling.
+
 use super::*;
 
 impl App {
+    /// Lay out the keyboard against the bottom edge and apply its slide offset.
     pub(super) fn keyboard_area(&self, r: Rect, s: f32) -> Rect {
         let width = (900. * s).min(r.width() * 0.88);
         let row_height = (58. * s).min(r.height() * 0.075);
@@ -100,7 +103,7 @@ impl App {
             ("→".into(), 1.5),
             ("close".into(), 1.5),
         ]);
-        // Every row occupies the same twelve-unit rectangle, including gaps.
+        // Every row occupies twelve units, including gaps, so widths stay aligned.
         let pitch = area.width() / 12.;
         let mut a = Action::None;
         // While editing, only keyboard keys participate in directional focus.
@@ -235,6 +238,7 @@ impl App {
     }
 }
 
+/// Return the hold-popup alternatives for a key in its current case layer.
 fn keyboard_alternates(key: &str) -> Vec<String> {
     let lower = key.to_lowercase();
     let values = match lower.as_str() {
@@ -298,6 +302,7 @@ fn keyboard_alternates(key: &str) -> Vec<String> {
 }
 
 impl App {
+    /// Clear transient keyboard modes and any held-key popup state.
     pub(super) fn reset_keyboard(&mut self) {
         self.keyboard_state.shift = false;
         self.keyboard_state.caps = false;
@@ -307,6 +312,7 @@ impl App {
         self.keyboard_state.alternatives.clear();
         self.keyboard_state.alternatives_anchor = None;
     }
+    /// Apply a keyboard action at the current character-based caret position.
     pub(super) fn keyboard_text(&mut self, s: &str) {
         match s {
             "shift" => {
@@ -368,6 +374,7 @@ impl App {
     }
 }
 
+/// Persistent visual and editing state for the on-screen keyboard.
 pub(super) struct KeyboardState {
     pub(super) visible: bool,
     pub(super) field: Field,

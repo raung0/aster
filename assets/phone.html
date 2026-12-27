@@ -8,36 +8,63 @@
 <title>Aster Touchpad</title>
 <style>
   html, body {
-    width: 100%; height: 100%; margin: 0; overflow: hidden;
-    background: #000; color: #aaa; touch-action: none;
-    overscroll-behavior: none; user-select: none; -webkit-user-select: none;
-    -webkit-touch-callout: none;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: #000;
+    color: #aaa;
+    touch-action: none;
+    overscroll-behavior: none;
+    user-select: none;
+    -webkit-user-select: none;
     -webkit-touch-callout: none;
   }
-  #status { position: fixed; inset: auto 1rem 2rem; text-align: center; font: 1rem system-ui; }
+  #status {
+    position: fixed;
+    inset: auto 1rem 2rem;
+    text-align: center;
+    font: 1rem system-ui;
+  }
   .touchpad-icon {
-    position: fixed; top: 50%; left: 50%;
-    width: 116px; height: 88px;
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    width: 116px;
+    height: 88px;
     transform: translate(-50%, -50%);
-    border: 2px solid #303030; border-radius: 14px;
+    border: 2px solid #303030;
+    border-radius: 14px;
     pointer-events: none;
   }
   .touchpad-icon::before {
-    content: ""; position: absolute; top: 26px; left: 46px;
-    width: 20px; height: 20px;
-    border: 2px solid #303030; border-radius: 50%;
+    content: "";
+    position: absolute;
+    top: 26px;
+    left: 46px;
+    width: 20px;
+    height: 20px;
+    border: 2px solid #303030;
+    border-radius: 50%;
     box-shadow: 0 0 0 5px #000, 0 0 0 7px #242424;
   }
   .touchpad-icon::after {
-    content: ""; position: absolute; top: 39px; left: 50px;
-    width: 16px; height: 57px;
-    background: #000; border: 2px solid #383838; border-radius: 11px;
-    transform: rotate(-31deg); transform-origin: 50% 8px;
+    content: "";
+    position: absolute;
+    top: 39px;
+    left: 50px;
+    width: 16px;
+    height: 57px;
+    background: #000;
+    border: 2px solid #383838;
+    border-radius: 11px;
+    transform: rotate(-31deg);
+    transform-origin: 50% 8px;
   }
 </style>
 <body aria-label="Aster touchpad">
-<div class="touchpad-icon" aria-hidden="true"></div>
-<div id="status" role="status"></div>
+  <div class="touchpad-icon" aria-hidden="true"></div>
+  <div id="status" role="status"></div>
 <script>
   const status = document.getElementById("status");
   const pending = [];

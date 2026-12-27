@@ -1,3 +1,5 @@
+//! WebGL implementation of the cached focus glow paint callback.
+
 use super::*;
 use eframe::{egui_glow, glow as gl, glow::HasContext as _};
 
@@ -22,6 +24,8 @@ pub(crate) fn init(cc: &eframe::CreationContext<'_>) {
 }
 
 impl Renderer {
+    // Keep shader compilation and attribute binding together so a partial
+    // initialization can be cleaned up before the renderer enters egui state.
     unsafe fn new(gl: &gl::Context) -> Result<Self, String> {
         let version = egui_glow::ShaderVersion::get(gl);
         let modern = version.is_new_shader_interface();
@@ -50,6 +54,7 @@ impl Renderer {
                 gl.attach_shader(program, shader);
                 gl.delete_shader(shader);
             }
+            // These locations must match the packed vertex order in `Glow::push_quad`.
             for (index, attr) in [
                 "position",
                 "uv",
@@ -109,6 +114,7 @@ pub(super) fn callback(
         .data(|data| data.get_temp::<Renderer>(Id::new(ID)))?;
     let atlas = (glow.texture == TextureId::default())
         .then(|| p.ctx().fonts(|fonts| fonts.texture_atlas()));
+
     Some(PaintCallback {
         rect,
         callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {

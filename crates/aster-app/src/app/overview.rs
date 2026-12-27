@@ -1,3 +1,5 @@
+//! Overview screen layout and its scrolling, fading item lists.
+
 use super::{
     paint::{menu_list_window, resume_ring, watched_check},
     *,
@@ -12,6 +14,8 @@ fn list_fade(
     lower: bool,
     mut draw: impl FnMut(&Painter, f32),
 ) {
+    // Clip successive horizontal strips with increasing opacity to fade only
+    // the rows that cross the top or bottom edge of the scrolling viewport.
     let fade = fade.min((bottom - top).max(0.) * 0.5);
     let clip = p.clip_rect();
     let center_top = top + if upper { fade } else { 0. };
@@ -84,6 +88,7 @@ impl App {
         ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
         ctx.request_repaint();
     }
+
     pub(super) fn overview_ui(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
         self.overview_forward_targets.clear();
         self.overview_row_targets.clear();

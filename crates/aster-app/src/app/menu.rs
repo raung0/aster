@@ -1,3 +1,5 @@
+//! Main menu shelves, scrolling, and title marquee behavior.
+
 use super::*;
 
 pub(super) struct ResumeShelf {
@@ -36,6 +38,7 @@ pub(super) fn marquee_offset(
     let travel = overflow / (65. * s).max(1.);
     let pause = 1.4;
     let elapsed = (clock - started - 0.35).max(0.);
+    // Pause at each end so the moving title remains readable before reversing.
     let phase = elapsed % (2. * (pause + travel));
     if overflow > 0. {
         let delay = if phase < pause {
@@ -202,6 +205,7 @@ impl App {
             0.,
         )
     }
+
     pub(super) fn update_resume_art(&mut self) {
         if self.menu_submenu_page != Page::ContinueWatching {
             self.resume.art = None;
@@ -218,6 +222,7 @@ impl App {
                 .get(self.resume.index)
                 .cloned()
                 .map_or((None, false), |item| {
+                    // Prefer item artwork, then fall back to parent artwork for sparse libraries.
                     let (backdrop, loading) = if item.backdrop_image_tags.is_empty() {
                         (None, false)
                     } else {
@@ -366,6 +371,7 @@ impl App {
             }
         }
     }
+
     pub(super) fn menu_with_slide(
         &mut self,
         _ui: &mut Ui,

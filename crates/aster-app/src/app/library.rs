@@ -1,3 +1,5 @@
+//! Library navigation history and poster-grid position restoration.
+
 use super::*;
 
 pub(super) struct LibraryPage {

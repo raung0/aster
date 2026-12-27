@@ -1,3 +1,5 @@
+//! Poster grid, item details, and artwork presentation.
+
 use super::{
     menu::marquee_offset,
     paint::{resume_ring, watched_check},
@@ -24,6 +26,7 @@ impl App {
         let texture = self.image(item, "Primary");
         Self::paint_poster(p, r, item, texture.as_ref(), alpha);
     }
+
     fn paint_poster(
         p: &Painter,
         r: Rect,
@@ -60,6 +63,7 @@ impl App {
             );
         }
     }
+
     pub(super) fn detail_labels(item: &Item, episode: Option<&Item>) -> [&'static str; 5] {
         let (play, restart) = if item.kind == "Series" {
             let resume =
@@ -132,12 +136,14 @@ impl App {
         let width = desired.min(available).max(menu_width.min(available));
         (poster, width, font, labels)
     }
+
     fn detail_shift(&self, p: &Painter, r: Rect, s: f32) -> f32 {
         self.selected.as_ref().map_or(0., |item| {
             let (_, width, _, _) = self.detail_layout(p, r, s, item);
             -(width + 24. * s) * 0.5 * self.detail.value.clamp(0., 1.)
         })
     }
+
     pub(super) fn grid(&mut self, p: &Painter, r: Rect, s: f32) {
         self.paint_grid(p, r, s, None);
     }
@@ -332,6 +338,7 @@ impl App {
             p.rect_filled(r, 0., black(detail * 0.48));
         }
     }
+
     pub(super) fn detail_panel(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
         let Some(item) = self.selected.clone() else {
             return Action::None;

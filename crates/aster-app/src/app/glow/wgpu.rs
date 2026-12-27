@@ -1,3 +1,5 @@
+//! WGPU implementation of the focus glow callback and compute-field path.
+
 use super::*;
 use eframe::{egui_wgpu, wgpu};
 use std::sync::{atomic::Ordering, Mutex};
@@ -178,6 +180,8 @@ impl egui_wgpu::CallbackTrait for Draw {
         };
         let field = self.prepared.lock().unwrap();
         if let (Some(fields), Some(field)) = (fields, field.as_ref()) {
+            // A texture ID may have been reused since prepare; only draw a cached
+            // field when it still belongs to the exact source texture we sampled.
             if texture.texture.as_ref() == Some(&field.source) {
                 let vertices = field::vertices(&self.glow, &info, self.opacity);
                 let buffer = state
@@ -195,6 +199,9 @@ impl egui_wgpu::CallbackTrait for Draw {
                 return;
             }
         }
+
+        // Use the direct mask-sampling pipeline when compute fields are disabled,
+        // unavailable for this texture, or no longer match the source.
         let vertices = self.glow.vertices(&info, self.opacity);
         if vertices.is_empty() {
             return;

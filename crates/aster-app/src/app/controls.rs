@@ -1,3 +1,5 @@
+//! Gesture interpretation and page-level control dispatch.
+
 use super::*;
 use crate::input::{Direction, SwipeDirection, VerticalDirection};
 
@@ -27,12 +29,15 @@ impl App {
         self.back(ctx);
     }
 
+    /// Resolve gestures in UI priority order, then dispatch ordinary navigation.
     pub(super) fn controls_input(&mut self, ctx: &Context, dt: f32) {
         let mut g = self.gesture.read(ctx, dt);
         let nav = g.navigation;
         if self.page == Page::Playing {
             g.back = nav.back_once;
         }
+
+        // Row actions and modal back handling take priority over page navigation.
         let two_finger_tap = ctx.input(|i| i.key_pressed(crate::input::TWO_FINGER_TAP_KEY));
         let can_open_row_menu = self.page == Page::Overview
             && self.browsing
@@ -139,6 +144,7 @@ impl App {
             }
             return;
         }
+        // Controller and settings children resolve input before the main pages.
         #[cfg(not(target_arch = "wasm32"))]
         if self.controller_popup_open() && g.local_back() {
             self.dismiss_with_gesture(ctx, &g);

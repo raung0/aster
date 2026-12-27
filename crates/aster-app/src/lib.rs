@@ -1,3 +1,7 @@
+//! Target-specific application startup entry point.
+
+// The browser build owns its platform adapters here; the native executable
+// declares its corresponding modules from `main.rs`.
 #[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
@@ -14,11 +18,13 @@ mod player;
 #[cfg(target_arch = "wasm32")]
 mod web_pointer;
 
+/// Native-target stub; the native executable starts from `main`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn start() {
     eprintln!("Build aster-web for wasm32-unknown-unknown");
 }
 
+/// Start the browser application on the `aster` canvas.
 #[cfg(target_arch = "wasm32")]
 pub fn start() {
     use wasm_bindgen::JsCast;
