@@ -111,7 +111,6 @@ struct Core {
     pub position: f64,
     pub duration: f64,
     pub paused: bool,
-    pub volume: f64,
     pub loaded: bool,
     pub ended: bool,
     pub error: Option<String>,
@@ -123,7 +122,7 @@ struct Core {
     display_assertion: Option<u32>,
 }
 impl Core {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(volume: f64) -> Result<Self, String> {
         unsafe {
             let api = Api::open()?;
             let handle = (api.create)();
@@ -139,7 +138,7 @@ impl Core {
                 ("hwdec", "auto-copy"),
                 ("keep-open", "no"),
                 ("stop-screensaver", "yes"),
-                ("volume", "80"),
+                ("volume", &volume.to_string()),
             ] {
                 let k = CString::new(k).unwrap();
                 let v = CString::new(v).unwrap();
@@ -174,7 +173,6 @@ impl Core {
                 position: 0.,
                 duration: 0.,
                 paused: false,
-                volume: 80.,
                 loaded: false,
                 ended: false,
                 error: None,
@@ -445,7 +443,6 @@ impl Core {
             self.position = self.number("time-pos").unwrap_or(self.position);
             self.duration = self.number("duration").unwrap_or(self.duration);
             self.paused = self.flag("pause").unwrap_or(self.paused);
-            self.volume = self.number("volume").unwrap_or(self.volume);
         }
         self.keep_display_awake(self.loaded && !self.paused && !self.ended && self.error.is_none());
         // Preserve the viewport aspect ratio when limiting software rendering resolution.
@@ -543,7 +540,6 @@ struct Snapshot {
     position: f64,
     duration: f64,
     paused: bool,
-    volume: f64,
     loaded: bool,
     ended: bool,
     error: Option<String>,
@@ -570,7 +566,7 @@ pub struct Player {
     track_state: Arc<TrackState>,
 }
 impl Player {
-    pub fn new(ctx: &egui::Context) -> Result<Self, String> {
+    pub fn new(ctx: &egui::Context, volume: f64) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Snapshot::default()));
         let dimensions = Arc::new(AtomicU64::new((1280u64 << 32) | 720));
@@ -578,7 +574,7 @@ impl Player {
         std::thread::Builder::new()
             .name("aster-mpv".into())
             .spawn(move || {
-                let mut core = Core::new();
+                let mut core = Core::new(volume);
                 let mut generation = 0;
                 let mut active = false;
                 let mut track_state = Arc::new(TrackState::default());
@@ -626,7 +622,6 @@ impl Player {
                     }
                     let mut state = Snapshot {
                         generation,
-                        volume: 80.,
                         track_state: track_state.clone(),
                         ..Default::default()
                     };
@@ -660,7 +655,6 @@ impl Player {
                         state.position = p.position;
                         state.duration = p.duration;
                         state.paused = p.paused;
-                        state.volume = p.volume;
                         state.loaded = active && p.loaded;
                         state.ended = active && p.ended;
                         state.error = if active { p.error.clone() } else { None };
@@ -699,7 +693,7 @@ impl Player {
             position: 0.,
             duration: 0.,
             paused: false,
-            volume: 80.,
+            volume,
             loaded: false,
             ended: false,
             error: None,
@@ -717,7 +711,6 @@ impl Player {
             self.position = s.position;
             self.duration = s.duration;
             self.paused = s.paused;
-            self.volume = s.volume;
             self.loaded = s.loaded;
             self.ended = s.ended;
             self.error = s.error.clone();

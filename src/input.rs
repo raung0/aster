@@ -8,6 +8,9 @@ pub struct Gestures {
     pub active: bool,
     pub released: bool,
     pub finger_released: bool,
+    pub pan_release_velocity: Vec2,
+    pub sheet_velocity: Option<f32>,
+    pub pinch_velocity: Option<f32>,
     pub back: bool,
     pub swipe_released: bool,
     pub swipe_active: bool,
@@ -28,6 +31,10 @@ pub struct Adapter {
     wheel_axis: Option<bool>,
     swipe_latched: bool,
     swipe_velocity: f32,
+    #[cfg(not(target_arch = "wasm32"))]
+    phone_phase: Option<PhonePhase>,
+    #[cfg(not(target_arch = "wasm32"))]
+    phone_release: Option<Vec2>,
 }
 impl Default for Adapter {
     fn default() -> Self {
@@ -39,12 +46,53 @@ impl Default for Adapter {
             wheel_axis: None,
             swipe_latched: false,
             swipe_velocity: 0.,
+            #[cfg(not(target_arch = "wasm32"))]
+            phone_phase: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            phone_release: None,
         }
     }
 }
 impl Adapter {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn phone_motion(&mut self, pinch: bool, velocity: Option<Vec2>) {
+        self.phone_phase = Some(PhonePhase {
+            pinch,
+            remaining: 1.5,
+            cancelled: false,
+            velocity,
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn phone_finish(&mut self, pinch: bool, cancelled: bool, velocity: Option<Vec2>) {
+        if let Some(phase) = self
+            .phone_phase
+            .as_mut()
+            .filter(|phase| phase.pinch == pinch)
+        {
+            phase.remaining = 0.;
+            phase.cancelled = cancelled;
+            phase.velocity = if cancelled {
+                Some(Vec2::ZERO)
+            } else {
+                velocity
+            };
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn phone_release(&mut self, velocity: Vec2) {
+        self.phone_release = Some(velocity);
+    }
+
     pub fn needs_tick(&self) -> bool {
-        self.moving || self.wheel_active || self.wheel_axis.is_some() || self.swipe_latched
+        let native =
+            self.moving || self.wheel_active || self.wheel_axis.is_some() || self.swipe_latched;
+        #[cfg(not(target_arch = "wasm32"))]
+        return native || self.phone_phase.is_some();
+        #[cfg(target_arch = "wasm32")]
+        native
     }
 
     pub fn read(&mut self, ctx: &egui::Context, dt: f32) -> Gestures {
@@ -68,10 +116,55 @@ impl Adapter {
             )
         });
         let (scroll_phase, pinch_phase) = native_phases();
+        #[cfg(not(target_arch = "wasm32"))]
+        let phone_velocity = self.phone_phase.as_mut().and_then(|phone| {
+            phone
+                .velocity
+                .take()
+                .map(|velocity| (phone.pinch, velocity))
+        });
+        #[cfg(target_arch = "wasm32")]
+        let phone_velocity: Option<(bool, Vec2)> = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let (scroll_phase, pinch_phase) = if let Some(phone) = &mut self.phone_phase {
+            if phone.remaining > 0. {
+                phone.remaining -= dt;
+                phone.cancelled = phone.remaining <= 0.;
+            }
+            let phase = Phase {
+                active: phone.remaining > 0.,
+                ended: phone.remaining <= 0.,
+                cancelled: phone.cancelled,
+                known: true,
+                momentum: false,
+            };
+            let pinch = phone.pinch;
+            if phase.ended {
+                self.phone_phase = None;
+            }
+            if pinch {
+                (scroll_phase, phase)
+            } else {
+                (phase, pinch_phase)
+            }
+        } else {
+            (scroll_phase, pinch_phase)
+        };
         #[cfg(target_os = "macos")]
         let finger_released = native::finger_release();
         #[cfg(not(target_os = "macos"))]
         let finger_released = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        let phone_release = self.phone_release.take();
+        #[cfg(target_arch = "wasm32")]
+        let phone_release: Option<Vec2> = None;
+        let finger_released = phone_release.is_some() || finger_released;
+        let scroll_velocity = phone_velocity
+            .filter(|(pinch, _)| !pinch)
+            .map(|(_, velocity)| velocity);
+        let pinch_velocity = phone_velocity
+            .filter(|(pinch, _)| *pinch)
+            .map(|(_, velocity)| velocity.x);
         let wheel = if scroll_phase.momentum {
             Vec2::ZERO
         } else {
@@ -101,9 +194,11 @@ impl Adapter {
                 let horizontal = *self.wheel_axis.get_or_insert(wheel.x.abs() > wheel.y.abs());
                 if horizontal {
                     swipe_delta = wheel.x / 180.;
-                    let weight = 1. - (-dt.max(0.001) / 0.035).exp();
-                    self.swipe_velocity +=
-                        (swipe_delta / dt.max(0.008) - self.swipe_velocity) * weight;
+                    if scroll_velocity.is_none() {
+                        let weight = 1. - (-dt.max(0.001) / 0.035).exp();
+                        self.swipe_velocity +=
+                            (swipe_delta / dt.max(0.008) - self.swipe_velocity) * weight;
+                    }
                 } else {
                     self.wheel_active = true;
                     sheet_delta = wheel.y;
@@ -129,7 +224,9 @@ impl Adapter {
                 self.swipe_latched = false;
             }
         }
-        if scroll_phase.active && wheel.length_sq() <= 0.01 {
+        if let Some(velocity) = scroll_velocity {
+            self.swipe_velocity = velocity.x / 180.;
+        } else if scroll_phase.active && wheel.length_sq() <= 0.01 {
             self.swipe_velocity *= (-dt / 0.05).exp();
         }
         if scroll_phase.ended {
@@ -151,12 +248,15 @@ impl Adapter {
         if pinch_phase.ended {
             self.moving = false;
         }
-        Gestures {
+        let gestures = Gestures {
             pan,
             zoom,
             active: self.moving,
             released: (was || pinch_phase.ended) && !self.moving,
             finger_released,
+            pan_release_velocity: phone_release.unwrap_or(Vec2::ZERO),
+            sheet_velocity: scroll_velocity.map(|velocity| velocity.y),
+            pinch_velocity,
             back,
             swipe_released,
             swipe_active: self.wheel_axis == Some(true)
@@ -170,8 +270,20 @@ impl Adapter {
             sheet_delta,
             sheet_active: self.wheel_active,
             sheet_released: was_wheel && !self.wheel_active,
+        };
+        if scroll_phase.ended {
+            self.swipe_velocity = 0.;
         }
+        gestures
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PhonePhase {
+    pinch: bool,
+    remaining: f32,
+    cancelled: bool,
+    velocity: Option<Vec2>,
 }
 
 // AppKit supplies physical gesture phases, unlike egui's aggregated scroll delta.

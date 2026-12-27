@@ -7,8 +7,7 @@ impl App {
                 Page::Login => 0,
                 Page::Menu => 1,
                 Page::Grid | Page::Settings => 2,
-                Page::Detail | Page::Filter | Page::Developer => 3,
-                Page::KeyboardTest => 4,
+                Page::Detail | Page::Filter | Page::KeyboardTest => 3,
                 Page::Overview => 4,
                 Page::Playing => 5,
             }
@@ -55,7 +54,7 @@ impl App {
                 if let Some((_, start)) = self.outgoing_back {
                     self.overview.set(1. - start);
                     self.overview.target = 0.;
-                    self.overview.velocity = -self.back_release_velocity;
+                    self.overview.velocity = 0.;
                 }
             }
             self.outgoing_back = None;
@@ -71,9 +70,6 @@ impl App {
         self.page_scale
             .set(self.outgoing_back.map_or(0., |(_, start)| start));
         self.page_scale.target = 1.;
-        if self.outgoing_back.is_some() {
-            self.page_scale.velocity = self.back_release_velocity;
-        }
     }
     fn animate(&mut self, ctx: &Context, dt: f32, screen: Rect) {
         self.detail.target = if matches!(self.page, Page::Detail | Page::Overview) {
@@ -143,18 +139,28 @@ impl App {
             }
         }
         if !self.sheet_drag {
-            self.sheet.update(dt, 18.);
+            self.sheet.update_slide(dt, 18.);
         }
         for (s, r) in [
             (&mut self.x, 16.),
             (&mut self.y, 16.),
             (&mut self.zoom, 13.),
-            (&mut self.detail, 10.),
-            (&mut self.overview, 9.),
+            (&mut self.detail_zoom, 13.),
             (&mut self.trailer, 3.),
             (&mut self.controls, 10.),
         ] {
             s.update(dt, r);
+        }
+        self.detail.update_slide(dt, 10.);
+        self.overview.update_slide(dt, 9.);
+        if self.overview_menu_drag.is_none() {
+            self.overview_menu_slide.update_slide(dt, 16.);
+        }
+        if self.overview_menu_slide.value >= 0.999 && self.overview_menu_drag.is_none() {
+            self.overview_menu_outgoing = None;
+            if std::mem::take(&mut self.overview_back_queued) && self.page == Page::Overview {
+                self.back(ctx);
+            }
         }
     }
 }
@@ -182,6 +188,13 @@ fn paint_scene(
     }
 }
 impl eframe::App for App {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        if let Some(phone) = &mut self.phone {
+            phone.read(ctx, input, &mut self.gesture);
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
         if let Some(lock) = &self.pointer_lock {
@@ -223,6 +236,8 @@ impl eframe::App for App {
         let old_scope = (self.page, self.keyboard);
         self.replies(ctx);
         self.controls_input(ctx, dt);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.animate_controller_popup(dt);
         if self.page == Page::Playing
             && self.scrub_active
             && !self.scrub_pending
@@ -252,7 +267,7 @@ impl eframe::App for App {
         }
         self.warm_menu(ctx);
         if !self.forward_drag {
-            self.forward_preview.update(dt, 18.);
+            self.forward_preview.update_slide(dt, 18.);
         }
         if old_scope != (self.page, self.keyboard) {
             ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
@@ -260,16 +275,16 @@ impl eframe::App for App {
         }
         self.animate(ctx, dt, ctx.screen_rect());
         self.keyboard_slide.target = if self.keyboard { 1. } else { 0. };
-        self.keyboard_slide.update(dt, 18.);
+        self.keyboard_slide.update_slide(dt, 18.);
         if old_scope != (self.page, self.keyboard) {
             ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
         }
         if old_scope.0 != self.page || self.back_commit.is_some() {
             self.start_page_transition(old_scope.0);
         }
-        self.page_scale.update(dt, 13.);
+        self.page_scale.update_slide(dt, 13.);
         if !self.back_tracking {
-            self.back_preview.update(dt, 18.);
+            self.back_preview.update_slide(dt, 18.);
         }
         let preview = self.back_preview.value.clamp(0., 1.);
         let settings_forward = self.page == Page::Menu
@@ -278,11 +293,9 @@ impl eframe::App for App {
         self.quit_slide.target = if self.quit_open { 1. } else { 0. };
         if self.page == Page::Menu && !self.quit_open && self.back_tracking {
             self.quit_slide.value = preview;
-            self.quit_slide.velocity = self.back_preview.velocity;
-        } else if let Some(progress) = self.quit_swipe {
-            self.quit_slide.value = 1. - progress;
-        } else {
-            self.quit_slide.update(dt, 16.);
+            self.quit_slide.velocity = 0.;
+        } else if self.quit_swipe.is_none() {
+            self.quit_slide.update_slide(dt, 16.);
         }
         self.quit_scroll.target = self.quit_index as f32;
         self.quit_scroll.update(dt, 18.);
@@ -294,57 +307,62 @@ impl eframe::App for App {
         }
         self.language_parent_scroll.update(dt, 18.);
         self.language_scroll.update(dt, 18.);
-        self.language_slide.target = if self.language_menu.is_some() { 1. } else { 0. };
-        self.language_slide.update(dt, 16.);
+        if self.controller_open {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.language_parent_scroll.target = self.controller_selected as f32;
+            }
+        }
+        let submenu_open =
+            self.language_menu.is_some() || self.controller_open || self.developer_open;
+        self.language_slide.target = if submenu_open { 1. } else { 0. };
+        let dragging_child = (self.settings_forward_swipe.is_some()
+            && self.language_menu.is_some())
+            || (self.settings_back_swipe.is_some() && (self.language_add || self.language_remove));
+        let dragging_submenu =
+            self.settings_forward_swipe.is_some() || self.settings_back_swipe.is_some();
+        if !dragging_submenu || dragging_child {
+            self.language_slide.update_slide(dt, 16.);
+        }
         self.language_child_slide.target = if self.language_add || self.language_remove {
             1.
         } else {
             0.
         };
-        self.language_child_slide.update(dt, 16.);
+        if !dragging_child {
+            self.language_child_slide.update_slide(dt, 16.);
+        }
         self.settings_slide.target = if self.page == Page::Settings { 1. } else { 0. };
         if self.page == Page::Settings && self.back_tracking {
             self.settings_slide.value = 1. - preview;
-            self.settings_slide.velocity = -self.back_preview.velocity;
+            self.settings_slide.velocity = 0.;
         } else if settings_forward {
             self.settings_slide.value = self.forward_preview.value;
             self.settings_slide.velocity = self.forward_preview.velocity;
         } else {
-            self.settings_slide.update(dt, 16.);
+            self.settings_slide.update_slide(dt, 16.);
         }
-        // Enter from below, leave above; keep horizontal column springs independent.
-        for (spring, open) in [
-            (
-                &mut self.settings_y,
-                self.page == Page::Settings || settings_forward,
-            ),
-            (&mut self.language_y, self.language_menu.is_some()),
-            (
-                &mut self.language_child_y,
-                self.language_add || self.language_remove,
-            ),
-        ] {
-            if open && spring.target < 0. && spring.value <= -0.99 {
-                spring.set(1.);
-            }
-            spring.target = if open {
-                0.
-            } else if spring.target == 1. {
-                1.
-            } else {
-                -1.
-            };
-            spring.update(dt, 16.);
+        let settings_open = self.page == Page::Settings || settings_forward;
+        if settings_open && self.settings_y.target < 0. && self.settings_y.value <= -0.99 {
+            self.settings_y.set(1.);
         }
+        self.settings_y.target = if settings_open {
+            0.
+        } else if self.settings_y.target == 1. {
+            1.
+        } else {
+            -1.
+        };
+        self.settings_y.update_slide(dt, 16.);
         if self.page == Page::Settings && self.back_tracking {
             self.settings_y.value = -preview;
-            self.settings_y.velocity = -self.back_preview.velocity;
+            self.settings_y.velocity = 0.;
         } else if settings_forward {
             self.settings_y.value = 1. - self.forward_preview.value;
             self.settings_y.velocity = -self.forward_preview.velocity;
         }
         // Preview the next column without changing the committed navigation state.
-        if let Some(q) = self.settings_forward_swipe {
+        if self.settings_forward_swipe.is_some() {
             if let Some(sub) = self.language_menu {
                 self.language_child_exit_rows =
                     if self.language_index == self.language_priorities[sub as usize].len() {
@@ -356,45 +374,31 @@ impl eframe::App for App {
                     };
                 self.language_child_exit_index = 0;
                 self.language_child_exit_scroll = 0.;
-                self.language_child_slide.value = q;
-                self.language_child_y.value = 1. - q;
-                self.language_child_y.target = 1.;
-                self.language_child_y.velocity = 0.;
             } else {
-                let sub = self.settings_scroll.target as usize == 4;
-                self.language_exit_rows = self.language_rows(sub);
-                self.language_exit_index = self.language_focus[sub as usize]
-                    .min(self.language_exit_rows.len().saturating_sub(1));
-                self.language_slide.value = q;
-                self.language_y.value = 1. - q;
-                self.language_y.target = 1.;
-                self.language_y.velocity = 0.;
-            }
-        }
-        if let Some(q) = self.settings_back_swipe {
-            if self.language_add || self.language_remove {
-                self.language_child_slide.value = 1. - q;
-                self.language_child_y.value = -q;
-            } else {
-                self.language_slide.value = 1. - q;
-                self.language_y.value = -q;
+                if self.settings_column_kind == SettingsColumn::Language {
+                    let sub = self.settings_scroll.target as usize == 4;
+                    self.language_exit_rows = self.language_rows(sub);
+                    self.language_exit_index = self.language_focus[sub as usize]
+                        .min(self.language_exit_rows.len().saturating_sub(1));
+                }
             }
         }
         // Shared-grid transitions use the original live layout, not a second zoom.
         if preview > 0. && self.page == Page::Detail && !self.keyboard {
             self.detail.value = 1. - preview;
-            self.detail.velocity = -self.back_preview.velocity;
+            self.detail.velocity = 0.;
         }
         if preview > 0. && self.page == Page::Overview && !self.browsing && !self.keyboard {
             self.overview.value = 1. - preview;
-            self.overview.velocity = -self.back_preview.velocity;
+            self.overview.velocity = 0.;
         }
         if preview > 0. && self.page == Page::Filter && !self.keyboard {
             self.sheet.value = 1. - preview;
-            self.sheet.velocity = -self.back_preview.velocity;
+            self.sheet.velocity = 0.;
         }
         if self.page == Page::Grid && self.forward_preview.value > 0.001 {
             self.detail.value = self.forward_preview.value;
+            self.detail.velocity = self.forward_preview.velocity;
         }
         if self.page == Page::Detail && (self.forward_drag || self.forward_preview.value > 0.001) {
             self.overview.value = self.forward_preview.value;
@@ -416,9 +420,7 @@ impl eframe::App for App {
                 let s = (r.height() / 810.).min(r.width() / 1100.).max(0.35);
                 let layer = LayerId::new(Order::Middle, Id::new("aster-page-scene"));
                 let p = ctx.layer_painter(layer).with_clip_rect(viewport);
-                if has_constellation(self.page) {
-                    self.constellation(&p, viewport, 1.);
-                }
+                self.paint_live_background(&p, viewport, self.page, 1., 1.);
                 let scene_start =
                     ctx.graphics(|g| g.get(layer).map_or(0, |list| list.all_entries().count()));
                 if !has_constellation(self.page) {
@@ -434,7 +436,6 @@ impl eframe::App for App {
                                 | Page::Filter
                                 | Page::Overview
                                 | Page::Settings
-                                | Page::Developer
                                 | Page::KeyboardTest
                         );
                     f.targets.clear();
@@ -544,7 +545,7 @@ impl eframe::App for App {
                                 pos2(lx - gap, r.bottom()),
                             )));
                             let result = self.settings(ui, &painter, panel, s);
-                            if self.language_menu.is_some() || l > 0.001 {
+                            if submenu_open || l > 0.001 {
                                 let child = self.language_add || self.language_remove;
                                 let index = self.language_exit_index;
                                 let scroll = if self.language_menu.is_none()
@@ -555,24 +556,43 @@ impl eframe::App for App {
                                     self.language_parent_scroll.value
                                 };
                                 let lp = Rect::from_min_size(
-                                    pos2(lx, r.top() + self.language_y.value * r.height()),
+                                    pos2(lx, r.top() + (1. - l) * r.height()),
                                     vec2(parent_width, r.height()),
                                 );
-                                self.language_ui(
-                                    &p.with_clip_rect(r),
-                                    lp,
-                                    s,
-                                    &parent_rows,
-                                    scroll,
-                                    index,
-                                    self.language_menu.is_some() && !child,
-                                    1. - 0.65 * c,
-                                );
-                                if child
-                                    || c > 0.001
-                                    || (self.language_child_y.target == -1.
-                                        && self.language_child_y.value > -1.)
-                                {
+                                match self.settings_column_kind {
+                                    SettingsColumn::Language => self.settings_column(
+                                        &p.with_clip_rect(r),
+                                        lp,
+                                        s,
+                                        parent_rows.iter().map(|code| Self::language_label(code)),
+                                        scroll,
+                                        index,
+                                        self.language_menu.is_some() && !child,
+                                        1. - 0.65 * c,
+                                    ),
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    SettingsColumn::Controller => self.settings_column(
+                                        &p.with_clip_rect(r),
+                                        lp,
+                                        s,
+                                        self.controller_rows(),
+                                        self.language_parent_scroll.value,
+                                        self.controller_selected,
+                                        self.controller_open && !self.controller_popup_open(),
+                                        1.,
+                                    ),
+                                    SettingsColumn::Developer => self.settings_column(
+                                        &p.with_clip_rect(r),
+                                        lp,
+                                        s,
+                                        std::iter::once("soft keyboard test"),
+                                        0.,
+                                        0,
+                                        self.developer_open,
+                                        1.,
+                                    ),
+                                }
+                                if child || c > 0.001 {
                                     let index = self.language_child_exit_index;
                                     let scroll = if child {
                                         self.language_scroll.value
@@ -580,18 +600,17 @@ impl eframe::App for App {
                                         self.language_child_exit_scroll
                                     };
                                     let cp = Rect::from_min_size(
-                                        pos2(
-                                            cx,
-                                            r.top() + self.language_child_y.value * r.height(),
-                                        ),
+                                        pos2(cx, r.top() + (1. - c) * r.height()),
                                         vec2((r.right() - cx).max(1.), r.height()),
                                     );
                                     // Move the entire scroll viewport, not an unbounded list of labels.
-                                    self.language_ui(
+                                    self.settings_column(
                                         &p.with_clip_rect(r.intersect(cp)),
                                         cp,
                                         s,
-                                        &self.language_child_exit_rows,
+                                        self.language_child_exit_rows
+                                            .iter()
+                                            .map(|code| Self::language_label(code)),
                                         scroll,
                                         index,
                                         child,
@@ -599,6 +618,17 @@ impl eframe::App for App {
                                     );
                                 }
                             }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let result = if self.controller_qr.is_some() {
+                                let popup = self.controller_popup(ui, &p, r, s);
+                                if self.controller_popup_open() {
+                                    popup
+                                } else {
+                                    result
+                                }
+                            } else {
+                                result
+                            };
                             if active {
                                 result
                             } else {
@@ -658,26 +688,6 @@ impl eframe::App for App {
                             Action::None
                         } else {
                             self.filter_ui(ui, &p, r, s)
-                        }
-                    }
-                    Page::Developer => {
-                        let rr = Rect::from_center_size(
-                            r.center(),
-                            vec2(r.width() * 0.7, MENU_ROW_HEIGHT * s),
-                        );
-                        if row(
-                            ui,
-                            &p,
-                            rr,
-                            "soft keyboard test",
-                            MENU_FONT_SIZE * s,
-                            false,
-                            "keyboard-test",
-                            1.,
-                        ) {
-                            Action::KeyboardTest
-                        } else {
-                            Action::None
                         }
                     }
                     Page::KeyboardTest => {
@@ -750,6 +760,10 @@ impl eframe::App for App {
                     }
                 });
                 self.last_scene_textures.clear();
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some((_, texture)) = &self.controller_qr {
+                    self.last_scene_textures.push(texture.clone());
+                }
                 self.last_scene_textures.extend(
                     self.textures
                         .values()
@@ -863,36 +877,21 @@ impl eframe::App for App {
                     && self.forward_preview.value > 0.001
                 {
                     let t = self.forward_preview.value.clamp(0., 1.);
-                    let warm = self
-                        .libraries
-                        .get(self.menu_index)
-                        .and_then(|lib| self.warm_libraries.get(&lib.id))
-                        .cloned();
-                    if let Some(items) = warm {
-                        let layer =
-                            LayerId::new(Order::Foreground, Id::new("forward-grid-preview"));
-                        let painter = ctx.layer_painter(layer).with_clip_rect(viewport);
-                        let mut painter = painter;
-                        painter.set_opacity(t);
-                        painter.rect_filled(viewport, 0., Color32::BLACK);
-                        let pitch = vec2(142. * s, 210. * s) * (0.84 + 0.16 * t);
-                        if !items.is_empty() {
-                            let nx = (r.width() / pitch.x / 2.).ceil() as i32;
-                            let ny = (r.height() / pitch.y / 2.).ceil() as i32;
-                            for y in -ny..=ny {
-                                for x in -nx..=nx {
-                                    let i = motion::index(x, y, items.len());
-                                    let rect = Rect::from_center_size(
-                                        r.center() + vec2(x as f32 * pitch.x, y as f32 * pitch.y),
-                                        pitch - vec2(7., 7.) * s,
-                                    );
-                                    if rect.intersects(viewport) {
-                                        self.poster(&painter, rect, &items[i], 1.);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    let key = self.libraries[self.menu_index].id.clone();
+                    let layer = LayerId::new(Order::Foreground, Id::new("forward-grid-preview"));
+                    let painter = ctx.layer_painter(layer).with_clip_rect(viewport);
+                    painter.rect_filled(viewport, 0., Color32::BLACK);
+                    let scale = 0.84 + 0.16 * t;
+                    let grid = scene_scale(viewport, scale) * viewport;
+                    self.preview_grid(&painter.with_clip_rect(grid), grid, s * scale, &key);
+                    self.paint_live_background(
+                        &painter,
+                        viewport,
+                        Page::Menu,
+                        1. + 0.16 * t,
+                        1. - t,
+                    );
+                    paint_scene(&painter, viewport, &self.last_scene, 1. + 0.16 * t, 1. - t);
                 }
                 if self.settings_forward_swipe.is_none()
                     && self.settings_back_swipe.is_none()
@@ -923,8 +922,10 @@ impl eframe::App for App {
             self.x,
             self.y,
             self.zoom,
+            self.detail_zoom,
             self.detail,
             self.overview,
+            self.overview_menu_slide,
             self.sheet,
             self.trailer,
             self.controls,
@@ -942,11 +943,11 @@ impl eframe::App for App {
             self.language_parent_scroll,
             self.language_slide,
             self.language_child_slide,
-            self.language_y,
-            self.language_child_y,
         ]
         .into_iter()
         .any(Spring::is_moving);
+        #[cfg(not(target_arch = "wasm32"))]
+        let spring_running = spring_running || self.controller_qr_slide.is_moving();
         if spring_running
             || self.gesture.needs_tick()
             || drawn_scope != (self.page, self.keyboard)

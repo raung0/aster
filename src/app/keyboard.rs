@@ -1,17 +1,22 @@
 use super::*;
 
 impl App {
+    pub(super) fn keyboard_area(&self, r: Rect, s: f32) -> Rect {
+        let width = (900. * s).min(r.width() * 0.88);
+        let row_height = (58. * s).min(r.height() * 0.075);
+        let height = row_height * 5. + 7. * s;
+        let center_y = r.bottom() - height / 2. - 16. * s
+            + (1. - self.keyboard_slide.value.clamp(0., 1.)) * (height + 30. * s);
+        Rect::from_center_size(pos2(r.center().x, center_y), vec2(width, height))
+    }
+
     pub(super) fn keyboard(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
         if !self.keyboard && self.keyboard_slide.value <= 0.001 {
             return Action::None;
         }
-        let width = (900. * s).min(r.width() * 0.88);
+        let area = self.keyboard_area(r, s);
         let gap = 7. * s;
-        let rowh = (58. * s).min(r.height() * 0.075);
-        let h = rowh * 5. + gap;
-        let center_y = r.bottom() - h / 2. - 16. * s
-            + (1. - self.keyboard_slide.value.clamp(0., 1.)) * (h + 30. * s);
-        let area = Rect::from_center_size(pos2(r.center().x, center_y), vec2(width, h));
+        let rowh = (area.height() - gap) / 5.;
         p.rect_filled(area.expand(10. * s), 16. * s, Color32::from_rgb(13, 13, 15));
         let shifted = self.shift;
         let letters = if self.symbols {
@@ -72,7 +77,7 @@ impl App {
             ("close".into(), 1.5),
         ]);
         // Every row occupies the same twelve-unit rectangle, including gaps.
-        let pitch = width / 12.;
+        let pitch = area.width() / 12.;
         let mut a = Action::None;
         // While editing, only keyboard keys participate in directional focus.
         if self.keyboard {

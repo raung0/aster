@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Aster Touchpad</title>
+<style>
+  html, body {
+    width: 100%; height: 100%; margin: 0; overflow: hidden;
+    background: #000; color: #aaa; touch-action: none;
+    overscroll-behavior: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  #status { position: fixed; inset: auto 1rem 2rem; text-align: center; font: 1rem system-ui; }
+  .touchpad-icon {
+    position: fixed; top: 50%; left: 50%;
+    width: 116px; height: 88px;
+    transform: translate(-50%, -50%);
+    border: 2px solid #303030; border-radius: 14px;
+    pointer-events: none;
+  }
+  .touchpad-icon::before {
+    content: ""; position: absolute; top: 26px; left: 46px;
+    width: 20px; height: 20px;
+    border: 2px solid #303030; border-radius: 50%;
+    box-shadow: 0 0 0 5px #000, 0 0 0 7px #242424;
+  }
+  .touchpad-icon::after {
+    content: ""; position: absolute; top: 39px; left: 50px;
+    width: 16px; height: 57px;
+    background: #000; border: 2px solid #383838; border-radius: 11px;
+    transform: rotate(-31deg); transform-origin: 50% 8px;
+  }
+</style>
+<body aria-label="Aster touchpad">
+<div class="touchpad-icon" aria-hidden="true"></div>
+<div id="status" role="status"></div>
+<script>
+  const status = document.getElementById("status");
+  const pending = [];
+  let sending = false;
+  let scheduled = false;
+
+  function queue(input) {
+    const last = pending.at(-1);
+    if (last?.type === input.type && (input.type === "pan" || input.type === "scroll")) {
+      last.x += input.x;
+      last.y += input.y;
+      if (input.velocity) last.velocity = input.velocity;
+    } else if (last?.type === "zoom" && input.type === "zoom") {
+      last.factor *= input.factor;
+      if (input.velocity) last.velocity = input.velocity;
+    } else {
+      if (pending.length >= 24) pending.shift();
+      pending.push(input);
+    }
+    schedule();
+  }
+
+  function schedule() {
+    if (scheduled || sending || pending.length === 0) return;
+    scheduled = true;
+    requestAnimationFrame(send);
+  }
+
+  async function send() {
+    scheduled = false;
+    sending = true;
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), 1500);
+    try {
+      const response = await fetch(location.pathname, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(pending.splice(0, 24)),
+        signal: timeout.signal
+      });
+      if (!response.ok) throw new Error("Controller request failed");
+      status.textContent = "";
+    } catch {
+      pending.length = 0;
+      status.textContent = "Connection lost. Touch to retry.";
+    } finally {
+      clearTimeout(timer);
+      sending = false;
+      schedule();
+    }
+  }
+
+  function measure(touches) {
+    let first = touches[0];
+    let second = touches[1];
+    if (!second) return { x: first.clientX, y: first.clientY, span: 0 };
+    if (first.identifier > second.identifier) [first, second] = [second, first];
+    const dx = second.clientX - first.clientX;
+    const dy = second.clientY - first.clientY;
+    return {
+      x: (first.clientX + second.clientX) / 2,
+      y: (first.clientY + second.clientY) / 2,
+      dx,
+      dy,
+      span: Math.hypot(dx, dy)
+    };
+  }
+
+  function twoFingerGesture(point, time) {
+    const x = point.x - origin.x;
+    const y = point.y - origin.y;
+    const spread = Math.abs(point.span - origin.span);
+    const travel = Math.hypot(x, y);
+    const splitX = (point.dx - origin.dx) / 2;
+    const splitY = (point.dy - origin.dy) / 2;
+    const horizontal = Math.abs(x) >= Math.abs(y);
+    const axisTravel = horizontal ? Math.abs(x) : Math.abs(y);
+    const axisSplit = horizontal ? Math.abs(splitX) : Math.abs(splitY);
+    const movingTogether = axisTravel - axisSplit >= 2;
+    const movingApart = splitX * splitX + splitY * splitY > travel * travel * 1.25;
+
+    if (spread >= 7 && spread > travel * 1.4 && movingApart) {
+      return "zoom";
+    }
+    if (axisTravel >= 5 && (movingTogether || spread < travel * 0.8)) {
+      scrollAxis = horizontal ? "x" : "y";
+      return "scroll";
+    }
+    // A single leading finger can look like a pinch until the second catches up.
+    // Require sustained span change before accepting a one-sided pinch.
+    if (spread >= 10 && spread > travel * 1.7 && !movingTogether) {
+      pinchCandidateSince ??= time;
+      if (time - pinchCandidateSince >= 28) return "zoom";
+    } else {
+      pinchCandidateSince = null;
+    }
+    return null;
+  }
+
+  let startTime, origin, previous, previousTime;
+  let motionSamples = [];
+  let fingers = 0;
+  let mode = null;
+  let scrollAxis = null;
+  let pinchCandidateSince = null;
+  let tapEligible = false;
+  let fullscreenTried = false;
+  const touchOptions = { passive: false };
+
+  function recordMotion(time, x, y) {
+    motionSamples.push({ time, duration: Math.max(1, time - previousTime), x, y });
+    motionSamples = motionSamples.filter(sample => time - sample.time <= 55);
+    previousTime = time;
+    return releaseVelocity(time);
+  }
+
+  function releaseVelocity(time) {
+    if (!motionSamples.length || time - previousTime > 85) return { x: 0, y: 0 };
+    let x = 0, y = 0, duration = 0;
+    for (const sample of motionSamples) {
+      x += sample.x;
+      y += sample.y;
+      duration += sample.duration;
+    }
+    const seconds = Math.max(duration + time - previousTime, 8) / 1000;
+    return { x: x / seconds, y: y / seconds };
+  }
+
+  addEventListener("touchstart", event => {
+    event.preventDefault();
+    const count = event.touches.length;
+    if (fingers === 0) {
+      startTime = performance.now();
+      mode = null;
+      tapEligible = true;
+    }
+    fingers = Math.max(count, fingers);
+    if (count === 2 && mode === "pan") {
+      endMotion(false, event.timeStamp, false);
+      mode = null;
+    }
+    if (count > 2) {
+      endMotion(true, event.timeStamp);
+      mode = "ignore";
+    }
+    origin = previous = measure(event.touches);
+    previousTime = event.timeStamp;
+    motionSamples = [];
+    scrollAxis = pinchCandidateSince = null;
+  }, touchOptions);
+
+  addEventListener("touchmove", event => {
+    event.preventDefault();
+    if (!previous || mode === "ignore" || event.touches.length !== fingers) return;
+    const point = measure(event.touches);
+    if (!mode) {
+      const travel = Math.hypot(point.x - origin.x, point.y - origin.y);
+      const spread = Math.abs(point.span - origin.span);
+      if (Math.max(travel, spread) >= (fingers === 1 ? 3 : 6)) tapEligible = false;
+      mode = fingers === 1
+        ? travel >= 3 ? "pan" : null
+        : twoFingerGesture(point, event.timeStamp);
+      if (!mode) return;
+      tapEligible = false;
+    }
+
+    const gain = 1.5;
+    if (mode === "zoom") {
+      const factor = Math.max(1, point.span) / Math.max(1, previous.span);
+      queue({ type: "zoom", factor, velocity: recordMotion(event.timeStamp, Math.log(factor), 0) });
+    } else {
+      const x = scrollAxis === "y" ? 0 : (point.x - previous.x) * gain;
+      const y = scrollAxis === "x" ? 0 : (point.y - previous.y) * gain * (mode === "scroll" ? -1 : 1);
+      const velocity = recordMotion(event.timeStamp, x, y);
+      queue({ type: mode, x, y, ...(mode === "scroll" && { velocity }) });
+    }
+    previous = point;
+  }, touchOptions);
+
+  function endMotion(cancelled, time, coast = true) {
+    const velocity = cancelled || !coast ? { x: 0, y: 0 } : releaseVelocity(time);
+    if (mode === "pan") queue({ type: "release", velocity });
+    if (mode === "scroll" || mode === "zoom") {
+      queue({ type: mode + "_end", cancelled, velocity });
+    }
+  }
+
+  function finish(event, cancelled) {
+    event.preventDefault();
+    if (fingers === 0) return;
+    if (cancelled || event.touches.length < fingers) {
+      endMotion(cancelled, event.timeStamp);
+      if (mode || cancelled) mode = "ignore";
+    }
+    if (event.touches.length !== 0) return;
+    if (!mode && tapEligible) {
+      const held = performance.now() - startTime >= 500;
+      queue({ type: fingers === 2 ? "back" : held ? "menu" : "select" });
+      if (fingers === 1 && !held && !fullscreenTried && document.documentElement.requestFullscreen) {
+        fullscreenTried = true;
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
+    }
+    fingers = 0;
+    previous = null;
+  }
+
+  addEventListener("touchend", event => finish(event, false), touchOptions);
+  addEventListener("touchcancel", event => finish(event, true), touchOptions);
+  // Keep a held gesture alive through pauses without sending any movement.
+  setInterval(() => {
+    if (mode === "scroll") queue({ type: "scroll", x: 0, y: 0 });
+    if (mode === "zoom") queue({ type: "zoom", factor: 1 });
+  }, 300);
+  addEventListener("contextmenu", event => event.preventDefault());
+</script>
+</body>
+</html>

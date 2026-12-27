@@ -163,24 +163,32 @@ impl App {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn language_ui(
+    pub(super) fn settings_column(
         &self,
         p: &Painter,
         r: Rect,
         s: f32,
-        rows: &[String],
+        rows: impl Iterator<Item = impl AsRef<str>>,
         scroll: f32,
         index: usize,
         active: bool,
         dim: f32,
     ) {
+        let clip = p.clip_rect().intersect(Rect::from_min_max(
+            pos2(p.clip_rect().left(), r.top()),
+            pos2(p.clip_rect().right(), r.bottom()),
+        ));
+        if !clip.is_positive() {
+            return;
+        }
+        let painter = p.with_clip_rect(clip);
         let y = r.center().y - scroll * MENU_ROW_HEIGHT * s;
-        for (i, code) in rows.iter().enumerate() {
+        for (i, text) in rows.enumerate() {
             let focused = i == index;
             label(
-                p,
+                &painter,
                 pos2(r.left(), y + i as f32 * MENU_ROW_HEIGHT * s),
-                Self::language_label(code),
+                text.as_ref(),
                 MENU_FONT_SIZE * s,
                 dim * if focused { 1. } else { 0.65 },
                 focused && active,
@@ -188,9 +196,19 @@ impl App {
         }
     }
     pub(super) fn settings(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+        let clip = p.clip_rect().intersect(r);
+        if !clip.is_positive() {
+            return Action::None;
+        }
+        let painter = p.with_clip_rect(clip);
+        let p = &painter;
         let x = r.left();
         let y = r.center().y - (self.settings_scroll.value + 0.5) * MENU_ROW_HEIGHT * s;
-        if self.page == Page::Settings {
+        let settings_active = self.page == Page::Settings
+            && !self.controller_open
+            && !self.developer_open
+            && self.language_menu.is_none();
+        if settings_active {
             ui.ctx().data_mut(|d| {
                 let f = d.get_temp_mut_or_default::<GestureFocus>(GestureFocus::id());
                 if f.selected.is_none() {
@@ -198,18 +216,14 @@ impl App {
                 }
             });
         }
-        let selected = if self.page == Page::Settings {
+        let selected = if settings_active {
             ui.ctx()
                 .data(|d| d.get_temp::<GestureFocus>(GestureFocus::id()))
                 .and_then(|f| f.selected)
         } else {
             self.settings_selection
         };
-        self.settings_scroll.target = (1usize..if cfg!(debug_assertions) { 9 } else { 8 })
-            .find(|i| selected == Some(ui.id().with(("settings", *i))))
-            .unwrap_or(1) as f32;
-        let mut a = Action::None;
-        for (i, (text, act)) in [
+        let rows = [
             (format!("server: {}", self.server), Action::None),
             (
                 format!(
@@ -227,22 +241,24 @@ impl App {
             ),
             ("preferred audio".into(), Action::LanguageMenu(false)),
             ("preferred subtitles".into(), Action::LanguageMenu(true)),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("controller".into(), Action::Controller),
             ("toggle fullscreen".into(), Action::ToggleFull),
             ("quit aster".into(), Action::Quit),
             ("sign out".into(), Action::Logout),
             ("developer options".into(), Action::Developer),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if i == 8 && !cfg!(debug_assertions) {
-                continue;
-            }
+        ];
+        let row_count = rows.len() - usize::from(!cfg!(debug_assertions));
+        self.settings_scroll.target = (1..row_count)
+            .find(|i| selected == Some(ui.id().with(("settings", *i))))
+            .unwrap_or(1) as f32;
+        let mut a = Action::None;
+        for (i, (text, act)) in rows.into_iter().take(row_count).enumerate() {
             let rr = Rect::from_min_size(
                 pos2(x, y + i as f32 * MENU_ROW_HEIGHT * s),
                 vec2(r.width().max(1.), MENU_ROW_HEIGHT * s),
             );
-            if self.page == Page::Settings && self.language_menu.is_none() && i != 0 {
+            if settings_active && i != 0 {
                 if row(
                     ui,
                     p,
@@ -256,17 +272,23 @@ impl App {
                     a = act;
                 }
             } else {
+                let active_child = (self.controller_open || self.developer_open)
+                    && selected == Some(ui.id().with(("settings", i)));
                 label(
                     p,
                     rr.left_center(),
                     &text,
                     MENU_FONT_SIZE * s,
-                    0.78 - 0.43 * self.language_slide.value.clamp(0., 1.),
+                    if active_child {
+                        1.
+                    } else {
+                        0.78 - 0.43 * self.language_slide.value.clamp(0., 1.)
+                    },
                     false,
                 );
             }
         }
-        if self.page == Page::Settings {
+        if settings_active {
             self.settings_selection = ui
                 .ctx()
                 .data(|d| d.get_temp::<GestureFocus>(GestureFocus::id()))
@@ -274,4 +296,182 @@ impl App {
         }
         a
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl App {
+    pub(super) fn load_controller_urls(&mut self) {
+        self.controller_urls = match &self.phone {
+            Some(phone) => match phone.urls() {
+                Ok(urls) => urls,
+                Err(err) => {
+                    eprintln!("Could not list controller addresses: {err}");
+                    vec![phone.url.clone()]
+                }
+            },
+            None => Vec::new(),
+        };
+    }
+
+    pub(super) fn open_controller(&mut self) {
+        self.load_controller_urls();
+        self.settings_column_kind = SettingsColumn::Controller;
+        self.language_parent_scroll.set(0.);
+        self.language_delta = 0.;
+        self.controller_qr = None;
+        self.controller_qr_slide.set(0.);
+        self.controller_selected = 0;
+        self.controller_open = true;
+    }
+
+    pub(super) fn open_controller_qr(&mut self, ctx: &Context, index: usize) {
+        let Some(url) = self.controller_urls.get(index) else {
+            return;
+        };
+        let code = match qrcode::QrCode::new(url.as_bytes()) {
+            Ok(code) => code,
+            Err(err) => {
+                self.notify(format!("Could not create controller QR code: {err}"));
+                return;
+            }
+        };
+        // QR readers expect a four-module quiet zone around the symbol.
+        let margin = 4;
+        let width = code.width() + margin * 2;
+        let mut pixels = ColorImage::new([width, width], Color32::WHITE);
+        for y in 0..code.width() {
+            for x in 0..code.width() {
+                if code[(x, y)] == qrcode::Color::Dark {
+                    pixels[(x + margin, y + margin)] = Color32::BLACK;
+                }
+            }
+        }
+        let texture = ctx.load_texture("controller-qr", pixels, TextureOptions::NEAREST);
+        self.controller_qr = Some((index, texture));
+        self.controller_qr_slide.target = 1.;
+        self.controller_selected = index;
+        ctx.request_repaint();
+    }
+
+    pub(super) fn controller_popup_open(&self) -> bool {
+        self.controller_qr_slide.target > 0.
+    }
+
+    pub(super) fn animate_controller_popup(&mut self, dt: f32) {
+        self.controller_qr_slide.update_slide(dt, 22.);
+        if !self.controller_popup_open() && !self.controller_qr_slide.is_moving() {
+            self.controller_qr = None;
+        }
+    }
+
+    pub(super) fn controller_input(&mut self, ctx: &Context, pan: f32) {
+        if self.controller_urls.is_empty() {
+            return;
+        }
+        let (up, down, select) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::ArrowUp),
+                i.key_pressed(Key::ArrowDown),
+                i.key_pressed(Key::Enter) || i.pointer.button_pressed(PointerButton::Primary),
+            )
+        });
+        self.language_delta += pan;
+        let step = i32::from(down) - i32::from(up);
+        let step = if step == 0 && self.language_delta.abs() >= 30. {
+            self.language_delta.signum() as i32
+        } else {
+            step
+        };
+        if step != 0 {
+            self.language_delta = 0.;
+            self.controller_selected = self
+                .controller_selected
+                .saturating_add_signed(step as isize)
+                .min(self.controller_urls.len() - 1);
+        }
+        if select {
+            self.open_controller_qr(ctx, self.controller_selected);
+        }
+    }
+
+    pub(super) fn controller_rows(&self) -> impl Iterator<Item = &str> {
+        self.controller_urls
+            .iter()
+            .map(|url| controller_ip(url))
+            .chain(
+                self.controller_urls
+                    .is_empty()
+                    .then_some("controller server unavailable"),
+            )
+    }
+
+    pub(super) fn controller_popup(&self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+        if let Some((index, texture)) = &self.controller_qr {
+            let progress = self.controller_qr_slide.value.clamp(0., 1.);
+            p.rect_filled(r, 0., black(0.9 * progress));
+            let mut p = p.clone();
+            p.set_opacity(progress);
+            let scale = 0.9 + 0.1 * progress;
+            let size = (320. * s).min(r.height() * 0.58).min(r.width() * 0.72);
+            let modules = texture.size()[0] as f32;
+            let ppp = ui.ctx().pixels_per_point();
+            let size = ((size * ppp / modules).floor().max(1.) * modules) / ppp * scale;
+            let center = r.center() - vec2(0., (35. - 12. * (1. - progress)) * s);
+            let origin = center - Vec2::splat(size / 2.);
+            let origin = pos2(
+                (origin.x * ppp).round() / ppp,
+                (origin.y * ppp).round() / ppp,
+            );
+            let qr = Rect::from_min_size(origin, Vec2::splat(size));
+            p.image(
+                texture.id(),
+                qr,
+                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                Color32::WHITE,
+            );
+            p.text(
+                pos2(r.center().x, qr.bottom() + 18. * s * scale),
+                Align2::CENTER_TOP,
+                &self.controller_urls[*index],
+                FontId::proportional(21. * s * scale),
+                Color32::WHITE,
+            );
+            let close = Rect::from_min_size(
+                pos2(
+                    r.center().x - 30. * s * scale,
+                    qr.bottom() + 48. * s * scale,
+                ),
+                vec2(60. * s, 40. * s) * scale,
+            );
+            if !self.controller_popup_open() {
+                label(
+                    &p,
+                    close.left_center(),
+                    "close",
+                    23. * s * scale,
+                    0.78,
+                    false,
+                );
+            } else if row(
+                ui,
+                &p,
+                close,
+                "close",
+                23. * s * scale,
+                false,
+                "controller-qr-close",
+                1.,
+            ) {
+                return Action::Back;
+            }
+        }
+        Action::None
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn controller_ip(url: &str) -> &str {
+    url.strip_prefix("http://")
+        .and_then(|address| address.split_once(':'))
+        .map_or(url, |(ip, _)| ip)
 }

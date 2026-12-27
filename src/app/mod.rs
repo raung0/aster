@@ -26,8 +26,19 @@ use std::{
 };
 use web_time::Instant;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsColumn {
+    Language,
+    #[cfg(not(target_arch = "wasm32"))]
+    Controller,
+    Developer,
+}
+
+const DEVELOPER_SETTINGS_INDEX: usize = if cfg!(target_arch = "wasm32") { 8 } else { 9 };
+
 const MENU_FONT_SIZE: f32 = 46.;
 const MENU_ROW_HEIGHT: f32 = 65.;
+const MAX_ZOOM: f32 = 1.25;
 
 type JResult<T> = Result<T, String>;
 enum Reply {
@@ -85,7 +96,6 @@ enum Page {
     Overview,
     Filter,
     Settings,
-    Developer,
     KeyboardTest,
     Playing,
 }
@@ -129,6 +139,8 @@ enum Action {
     Audio,
     Subtitle,
     LanguageMenu(bool),
+    #[cfg(not(target_arch = "wasm32"))]
+    Controller,
     Developer,
     KeyboardTest,
     TrailerToggle,
@@ -139,7 +151,28 @@ enum Action {
 }
 type TrackPopup = (bool, usize, Vec<(String, String, bool)>);
 
+#[derive(Clone, Copy)]
+struct OverviewMenu {
+    browsing: bool,
+    season: Option<i32>,
+    offset: usize,
+    focus: Option<Id>,
+}
+
 pub(crate) struct App {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) phone: Option<crate::phone::Controller>,
+    #[cfg(not(target_arch = "wasm32"))]
+    controller_urls: Vec<String>,
+    controller_open: bool,
+    developer_open: bool,
+    settings_column_kind: SettingsColumn,
+    #[cfg(not(target_arch = "wasm32"))]
+    controller_selected: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    controller_qr: Option<(usize, TextureHandle)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    controller_qr_slide: Spring,
     #[cfg(target_arch = "wasm32")]
     pub(crate) pointer_lock: Option<crate::web_pointer::PointerLock>,
     page: Page,
@@ -195,6 +228,7 @@ pub(crate) struct App {
     quit_scroll: Spring,
     quit_swipe: Option<f32>,
     detail_index: usize,
+    detail_selections: HashMap<String, usize>,
     list_offset: usize,
     favorite_only: bool,
     genre: Option<String>,
@@ -202,8 +236,16 @@ pub(crate) struct App {
     x: Spring,
     y: Spring,
     zoom: Spring,
+    detail_zoom: Spring,
     detail: Spring,
     overview: Spring,
+    overview_menu_slide: Spring,
+    overview_menu_outgoing: Option<(OverviewMenu, bool)>,
+    overview_menu_history: Vec<OverviewMenu>,
+    overview_menu_focus: Option<Id>,
+    overview_forward_targets: Vec<(Id, Option<i32>)>,
+    overview_menu_drag: Option<bool>,
+    overview_back_queued: bool,
     sheet: Spring,
     sheet_drag: bool,
     sheet_started_closed: bool,
@@ -221,7 +263,6 @@ pub(crate) struct App {
     settings_forward_swipe: Option<f32>,
     settings_back_swipe: Option<f32>,
     back_tracking: bool,
-    back_release_velocity: f32,
     back_visual_swipe: bool,
     back_commit: Option<(bool, f32)>,
     outgoing_back: Option<(bool, f32)>,
@@ -241,8 +282,6 @@ pub(crate) struct App {
     language_slide: Spring,
     language_child_slide: Spring,
     settings_y: Spring,
-    language_y: Spring,
-    language_child_y: Spring,
     language_exit_rows: Vec<String>,
     language_child_exit_rows: Vec<String>,
     language_exit_index: usize,
@@ -348,6 +387,19 @@ impl App {
         visuals.window_fill = Color32::BLACK;
         context.set_visuals(visuals);
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            phone: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            controller_urls: Vec::new(),
+            controller_open: false,
+            developer_open: false,
+            settings_column_kind: SettingsColumn::Language,
+            #[cfg(not(target_arch = "wasm32"))]
+            controller_selected: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            controller_qr: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            controller_qr_slide: Spring::new(0.),
             page: Page::Login,
             filter: Filter::Search,
             filter_from: Page::Grid,
@@ -409,6 +461,7 @@ impl App {
             quit_scroll: Spring::new(1.),
             quit_swipe: None,
             detail_index: 0,
+            detail_selections: HashMap::new(),
             list_offset: 0,
             favorite_only: false,
             genre: None,
@@ -416,8 +469,16 @@ impl App {
             x: Spring::new(0.),
             y: Spring::new(0.),
             zoom: Spring::new(1.),
+            detail_zoom: Spring::new(MAX_ZOOM),
             detail: Spring::new(0.),
             overview: Spring::new(0.),
+            overview_menu_slide: Spring::new(1.),
+            overview_menu_outgoing: None,
+            overview_menu_history: Vec::new(),
+            overview_menu_focus: None,
+            overview_forward_targets: Vec::new(),
+            overview_menu_drag: None,
+            overview_back_queued: false,
             sheet: Spring::new(0.),
             sheet_drag: false,
             sheet_started_closed: false,
@@ -435,7 +496,6 @@ impl App {
             settings_forward_swipe: None,
             settings_back_swipe: None,
             back_tracking: false,
-            back_release_velocity: 0.,
             back_visual_swipe: false,
             back_commit: None,
             outgoing_back: None,
@@ -455,8 +515,6 @@ impl App {
             language_slide: Spring::new(0.),
             language_child_slide: Spring::new(0.),
             settings_y: Spring::new(1.),
-            language_y: Spring::new(1.),
-            language_child_y: Spring::new(1.),
             language_exit_rows: Vec::new(),
             language_child_exit_rows: Vec::new(),
             language_exit_index: 0,
@@ -709,22 +767,21 @@ impl App {
         }
         self.list_offset = 0;
     }
-    fn focus(&mut self, i: usize, open: bool) {
+    fn focus(&mut self, i: usize) {
         if i >= self.visible.len() {
             return;
         }
         let (x, y) = motion::nearest(i, self.visible.len(), self.x.value, self.y.value);
         self.x.target = x;
         self.y.target = y;
-        if open {
-            self.pending_open = Some(i);
-        }
+        self.pending_open = Some(i);
     }
     fn open(&mut self, ctx: &Context, i: usize) {
         let Some(&j) = self.visible.get(i) else {
             return;
         };
         let item = self.items[j].clone();
+        self.prepare_detail_zoom();
         self.selected = Some(item.clone());
         self.title_marquee_started = self.clock;
         self.episodes.clear();
@@ -732,8 +789,15 @@ impl App {
         self.preview = None;
         self.preview_previous = None;
         self.browsing = false;
+        self.overview_menu_history.clear();
+        self.overview_menu_outgoing = None;
+        self.overview_menu_focus = None;
+        self.overview_forward_targets.clear();
+        self.overview_menu_drag = None;
+        self.overview_back_queued = false;
+        self.overview_menu_slide.set(1.);
         self.expanded = false;
-        self.detail_index = 0;
+        self.detail_index = self.detail_selections.get(&item.id).copied().unwrap_or(0);
         self.season = None;
         self.page = Page::Detail;
         self.trailer_requested = false;
@@ -750,6 +814,22 @@ impl App {
                 });
             }
         }
+    }
+
+    fn prepare_detail_zoom(&mut self) {
+        if self.detail.value <= 0.001 {
+            self.detail_zoom.set(MAX_ZOOM);
+        } else {
+            self.detail_zoom.target = MAX_ZOOM;
+        }
+    }
+
+    fn rendered_grid_zoom(&self) -> f32 {
+        egui::lerp(
+            self.zoom.value..=self.detail_zoom.value,
+            self.detail.value.clamp(0., 1.),
+        )
+        .clamp(0.32, MAX_ZOOM)
     }
     fn load_trailer(&mut self, ctx: &Context) {
         if self.trailer_requested || !self.autoplay_trailer {
@@ -771,6 +851,22 @@ impl App {
             self.reset_keyboard();
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.controller_open {
+            if self.controller_popup_open() {
+                self.controller_qr_slide.target = 0.;
+            } else {
+                self.controller_open = false;
+            }
+            ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
+            self.focus_pan = Vec2::ZERO;
+            return;
+        }
+        if self.page == Page::Settings && self.developer_open {
+            self.developer_open = false;
+            ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
+            return;
+        }
         if self.language_menu.is_some() {
             self.close_language_menu();
             return;
@@ -789,10 +885,14 @@ impl App {
                 }
             }
             Page::Overview => {
-                if self.browsing {
-                    ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
-                    self.browsing = false;
-                    self.season = None;
+                if self
+                    .overview_menu_outgoing
+                    .is_some_and(|(_, forward)| !forward)
+                {
+                    self.overview_back_queued = true;
+                    self.back_commit = None;
+                } else if let Some(parent) = self.overview_menu_history.pop() {
+                    self.slide_overview_menu(ctx, parent, false);
                 } else {
                     self.page = Page::Detail;
                 }
@@ -826,9 +926,8 @@ impl App {
             Page::KeyboardTest => {
                 self.keyboard = false;
                 self.reset_keyboard();
-                self.page = Page::Developer;
+                self.page = Page::Settings;
             }
-            Page::Developer => self.page = Page::Settings,
             Page::Settings => self.page = Page::Menu,
             Page::Menu => {
                 self.quit_open = !self.quit_open;
@@ -1166,7 +1265,9 @@ impl App {
             Action::Login => self.login(ctx),
             Action::Developer => {
                 if cfg!(debug_assertions) {
-                    self.page = Page::Developer;
+                    self.developer_open = true;
+                    self.settings_column_kind = SettingsColumn::Developer;
+                    self.language_parent_scroll.set(0.);
                 }
             }
             Action::KeyboardTest => {
@@ -1212,7 +1313,7 @@ impl App {
             Action::SearchResult(i) => {
                 self.page = Page::Grid;
                 self.keyboard = false;
-                self.focus(i, true);
+                self.focus(i);
             }
             Action::Genre(g) => {
                 self.genre = Some(g);
@@ -1265,6 +1366,7 @@ impl App {
                 self.stack.clear();
                 self.grid_key = None;
                 self.grid_positions.clear();
+                self.detail_selections.clear();
                 self.textures.clear();
                 self.failed.clear();
                 self.page = Page::Login;
@@ -1297,11 +1399,13 @@ impl App {
                     self.notify("Close this tab to quit aster");
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::Controller => self.open_controller(),
             Action::LanguageMenu(sub) => {
+                self.settings_column_kind = SettingsColumn::Language;
                 self.language_menu = Some(sub);
                 self.language_index = self.language_focus[sub as usize];
                 self.language_parent_scroll.set(self.language_index as f32);
-                self.language_slide.set(0.);
             }
             Action::TrailerToggle => self.autoplay_trailer = !self.autoplay_trailer,
             Action::InvertGridPan => {
@@ -1312,11 +1416,19 @@ impl App {
             }
             Action::ReadMore => self.expanded = !self.expanded,
             Action::Season(s) => {
-                ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
-                self.focus_pan = Vec2::ZERO;
-                self.season = s;
-                self.browsing = true;
-                self.list_offset = 0;
+                if self.page == Page::Overview {
+                    self.overview_menu_history.push(self.overview_menu(ctx));
+                    self.slide_overview_menu(
+                        ctx,
+                        OverviewMenu {
+                            browsing: true,
+                            season: s,
+                            offset: 0,
+                            focus: None,
+                        },
+                        true,
+                    );
+                }
             }
             Action::Play(i, r) => self.begin_play(ctx, i, r),
             Action::Toggle => {
@@ -1337,7 +1449,52 @@ impl App {
                     self.track_popup = Some((subtitles, selected, rows));
                 }
             }
-            Action::Zoom(z) => self.zoom.target = (self.zoom.target * z).clamp(0.32, 1.),
+            Action::Zoom(z) => self.zoom.target = (self.zoom.target * z).clamp(0.32, MAX_ZOOM),
         }
+    }
+
+    fn overview_menu(&self, ctx: &Context) -> OverviewMenu {
+        OverviewMenu {
+            browsing: self.browsing,
+            season: self.season,
+            offset: self.list_offset,
+            focus: ctx
+                .data(|d| d.get_temp::<GestureFocus>(GestureFocus::id()))
+                .and_then(|focus| focus.selected)
+                .or(self.overview_menu_focus),
+        }
+    }
+
+    fn slide_overview_menu(&mut self, ctx: &Context, next: OverviewMenu, forward: bool) {
+        let current = self.overview_menu(ctx);
+        let reversed = self
+            .overview_menu_outgoing
+            .is_some_and(|(previous, direction)| {
+                direction != forward
+                    && previous.browsing == next.browsing
+                    && previous.season == next.season
+            });
+        let start = if reversed {
+            1. - self.overview_menu_slide.value.clamp(0., 1.)
+        } else {
+            0.
+        };
+        self.back_commit = None;
+        let velocity = if reversed {
+            -self.overview_menu_slide.velocity
+        } else {
+            0.
+        };
+        self.overview_menu_outgoing = Some((current, forward));
+        self.overview_menu_slide.set(start);
+        self.overview_menu_slide.target = 1.;
+        self.overview_menu_slide.velocity = velocity;
+        self.browsing = next.browsing;
+        self.season = next.season;
+        self.list_offset = next.offset;
+        self.overview_menu_focus = next.focus;
+        self.focus_pan = Vec2::ZERO;
+        ctx.data_mut(|d| d.remove::<GestureFocus>(GestureFocus::id()));
+        ctx.request_repaint();
     }
 }

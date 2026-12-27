@@ -4,14 +4,13 @@ impl App {
     fn commit_gesture_back(&mut self, ctx: &Context, swipe: bool) {
         if self.page == Page::Menu && !self.keyboard {
             self.quit_slide.value = self.back_preview.value;
-            self.quit_slide.velocity = self.back_preview.velocity;
+            self.quit_slide.velocity = 0.;
             self.back_tracking = false;
             self.back_preview.set(0.);
             self.back(ctx);
             return;
         }
         self.back_commit = Some((swipe, self.back_preview.value));
-        self.back_release_velocity = self.back_preview.velocity.clamp(0., 5.);
         self.back_tracking = false;
         self.back_preview.set(0.);
         if self.keyboard {
@@ -25,7 +24,22 @@ impl App {
         }
     }
     pub(super) fn controls_input(&mut self, ctx: &Context, dt: f32) {
-        let g = self.gesture.read(ctx, dt);
+        let mut g = self.gesture.read(ctx, dt);
+        if self.page == Page::Playing {
+            g.back = ctx.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::Key {
+                            key: Key::Escape | Key::Backspace,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                })
+            });
+        }
         // A local back consumes the entire physical gesture, including release.
         if self.local_back_latched {
             if !g.swipe_active && !g.active {
@@ -57,7 +71,9 @@ impl App {
         }
         if self.page == Page::Menu && self.quit_open {
             if self.quit_swipe.is_some() || (g.swipe_active && g.swipe_delta < 0.) {
-                let progress = self.quit_swipe.unwrap_or(0.);
+                let progress = self
+                    .quit_swipe
+                    .unwrap_or(1. - self.quit_slide.value.clamp(0., 1.));
                 if g.swipe_released || !g.swipe_active || g.back || !ctx.input(|i| i.focused) {
                     self.quit_swipe = None;
                     if g.swipe_released
@@ -68,7 +84,11 @@ impl App {
                         self.quit_open = false;
                     }
                 } else {
-                    self.quit_swipe = Some((progress - g.swipe_delta).clamp(0., 1.));
+                    let progress = (progress - g.swipe_delta).clamp(0., 1.);
+                    self.quit_swipe = Some(progress);
+                    self.quit_slide.value =
+                        motion::follow_slide(self.quit_slide.value, 1. - progress, dt);
+                    self.quit_slide.velocity = 0.;
                 }
                 return;
             }
@@ -106,68 +126,165 @@ impl App {
             }
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.controller_popup_open()
+            && (g.back
+                || g.menu
+                || (g.swipe_active && g.swipe_delta > 0.)
+                || (g.active && g.zoom < 0.999))
+        {
+            self.back(ctx);
+            self.local_back_latched = g.swipe_active || g.active;
+            return;
+        }
         // Forward swipes open only the currently focused settings child.
+        let settings_index = self.settings_scroll.target as usize;
+        let controller_focused = cfg!(not(target_arch = "wasm32"))
+            && self.language_menu.is_none()
+            && settings_index == 5;
+        let developer_focused = cfg!(debug_assertions)
+            && self.language_menu.is_none()
+            && settings_index == DEVELOPER_SETTINGS_INDEX;
         let settings_can_open = self.page == Page::Settings
+            && !self.controller_open
+            && !self.developer_open
             && !self.language_add
             && !self.language_remove
             && (self.language_menu.is_some()
-                || matches!(self.settings_scroll.target as usize, 3 | 4));
+                || matches!(settings_index, 3 | 4)
+                || controller_focused
+                || developer_focused);
         if self.settings_forward_swipe.is_some()
             || (settings_can_open
+                && self.settings_back_swipe.is_none()
                 && !self.back_tracking
                 && g.swipe_active
                 && g.swipe_delta < 0.
                 && (g.zoom - 1.).abs() <= 0.001)
         {
-            let progress = self.settings_forward_swipe.unwrap_or(0.);
+            if self.settings_forward_swipe.is_none() {
+                self.settings_column_kind = if developer_focused {
+                    SettingsColumn::Developer
+                } else {
+                    SettingsColumn::Language
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                if controller_focused {
+                    self.settings_column_kind = SettingsColumn::Controller;
+                    self.load_controller_urls();
+                    self.controller_selected = 0;
+                    self.language_parent_scroll.set(0.);
+                }
+            }
+            let child = self.language_menu.is_some();
+            let current = if child {
+                self.language_child_slide.value
+            } else {
+                self.language_slide.value
+            };
+            let progress = self.settings_forward_swipe.unwrap_or(current.clamp(0., 1.));
             if g.swipe_released || !g.swipe_active || g.back || !ctx.input(|i| i.focused) {
                 self.settings_forward_swipe = None;
-                if settings_can_open
-                    && g.swipe_released
-                    && !g.swipe_cancelled
-                    && !g.back
-                    && ctx.input(|i| i.focused)
-                    && motion::back_should_commit(progress, -g.swipe_velocity)
-                {
+                let released =
+                    g.swipe_released && !g.swipe_cancelled && !g.back && ctx.input(|i| i.focused);
+                let velocity = if released {
+                    (-g.swipe_velocity).clamp(-5., 5.)
+                } else {
+                    0.
+                };
+                let slide = if child {
+                    &mut self.language_child_slide
+                } else {
+                    &mut self.language_slide
+                };
+                slide.velocity = 0.;
+                if settings_can_open && released && motion::back_should_commit(progress, velocity) {
                     if let Some(sub) = self.language_menu {
                         self.open_language_child(sub);
-                        self.language_child_slide.value = progress;
-                        self.language_child_y.value = 1. - progress;
                     } else {
-                        self.action(
-                            ctx,
-                            Action::LanguageMenu(self.settings_scroll.target as usize == 4),
-                        );
-                        self.language_slide.value = progress;
-                        self.language_y.value = 1. - progress;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if controller_focused {
+                            self.controller_open = true;
+                            self.controller_qr = None;
+                            self.controller_qr_slide.set(0.);
+                            self.language_delta = 0.;
+                        }
+                        if developer_focused {
+                            self.action(ctx, Action::Developer);
+                        } else if !controller_focused {
+                            self.action(ctx, Action::LanguageMenu(settings_index == 4));
+                        }
                     }
                 }
             } else {
-                self.settings_forward_swipe = Some((progress - g.swipe_delta).clamp(0., 1.));
+                let progress = (progress - g.swipe_delta).clamp(0., 1.);
+                self.settings_forward_swipe = Some(progress);
+                let slide = if child {
+                    &mut self.language_child_slide
+                } else {
+                    &mut self.language_slide
+                };
+                slide.value = motion::follow_slide(slide.value, progress, dt);
+                slide.velocity = 0.;
             }
             return;
         }
-        if self.page == Page::Settings && self.language_menu.is_some() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let controller_list = self.controller_open && !self.controller_popup_open();
+        #[cfg(target_arch = "wasm32")]
+        let controller_list = false;
+        if self.page == Page::Settings
+            && (self.language_menu.is_some() || controller_list || self.developer_open)
+        {
             if self.settings_back_swipe.is_some() || (g.swipe_active && g.swipe_delta > 0.) {
-                let progress = self.settings_back_swipe.unwrap_or(0.);
+                let slide = if self.language_add || self.language_remove {
+                    &mut self.language_child_slide
+                } else {
+                    &mut self.language_slide
+                };
+                let progress = self
+                    .settings_back_swipe
+                    .unwrap_or(1. - slide.value.clamp(0., 1.));
                 if g.swipe_released || !g.swipe_active || g.back || !ctx.input(|i| i.focused) {
                     self.settings_back_swipe = None;
-                    if g.swipe_released
+                    let released = g.swipe_released
                         && !g.swipe_cancelled
                         && !g.back
-                        && ctx.input(|i| i.focused)
-                        && motion::back_should_commit(progress, g.swipe_velocity)
-                    {
-                        self.close_language_menu();
+                        && ctx.input(|i| i.focused);
+                    let velocity = if released {
+                        g.swipe_velocity.clamp(-5., 5.)
+                    } else {
+                        0.
+                    };
+                    slide.velocity = 0.;
+                    if released && motion::back_should_commit(progress, velocity) {
+                        self.back(ctx);
                     }
                 } else {
-                    self.settings_back_swipe = Some((progress + g.swipe_delta).clamp(0., 1.));
+                    let progress = (progress + g.swipe_delta).clamp(0., 1.);
+                    self.settings_back_swipe = Some(progress);
+                    slide.value = motion::follow_slide(slide.value, 1. - progress, dt);
+                    slide.velocity = 0.;
                 }
                 return;
             }
             if g.back || g.menu || (g.active && g.zoom < 0.999) {
-                self.close_language_menu();
+                self.back(ctx);
                 self.local_back_latched = g.swipe_active || g.active;
+                return;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if controller_list {
+                self.controller_input(ctx, g.pan.y);
+                return;
+            }
+            if self.developer_open {
+                let select = ctx.input(|i| {
+                    i.key_pressed(Key::Enter) || i.pointer.button_pressed(PointerButton::Primary)
+                });
+                if select {
+                    self.action(ctx, Action::KeyboardTest);
+                }
                 return;
             }
             self.language_input(ctx, g.pan.y);
@@ -191,8 +308,72 @@ impl App {
             self.back(ctx);
             return;
         }
-        let can_forward =
-            !self.keyboard && matches!(self.page, Page::Menu | Page::Grid | Page::Detail);
+        if self.page == Page::Overview {
+            if self.overview_menu_drag.is_none()
+                && self.overview_menu_outgoing.is_none()
+                && !self.back_tracking
+                && !self.keyboard
+                && g.swipe_active
+                && (g.zoom - 1.).abs() <= 0.001
+            {
+                if g.swipe_delta < 0. {
+                    let focused = ctx
+                        .data(|d| d.get_temp::<GestureFocus>(GestureFocus::id()))
+                        .and_then(|focus| focus.selected);
+                    if let Some((_, season)) = self
+                        .overview_forward_targets
+                        .iter()
+                        .find(|(id, _)| Some(*id) == focused)
+                    {
+                        self.action(ctx, Action::Season(*season));
+                        self.overview_menu_slide.target = self.overview_menu_slide.value;
+                        self.overview_menu_drag = Some(true);
+                    }
+                } else if g.swipe_delta > 0. && !self.overview_menu_history.is_empty() {
+                    self.back(ctx);
+                    self.overview_menu_slide.target = self.overview_menu_slide.value;
+                    self.overview_menu_drag = Some(false);
+                }
+            }
+            if let Some(forward) = self.overview_menu_drag {
+                let direction = if forward { -1. } else { 1. };
+                let progress = self.overview_menu_slide.target;
+                let focused = ctx.input(|i| i.focused);
+                if g.swipe_released || !g.swipe_active || g.back || !focused {
+                    self.overview_menu_drag = None;
+                    let released = g.swipe_released && !g.swipe_cancelled && !g.back && focused;
+                    let velocity = if released {
+                        (direction * g.swipe_velocity).clamp(-5., 5.)
+                    } else {
+                        0.
+                    };
+                    self.overview_menu_slide.target = 1.;
+                    self.overview_menu_slide.velocity = 0.;
+                    if !released || !motion::back_should_commit(progress, velocity) {
+                        if let Some((previous, _)) = self.overview_menu_outgoing {
+                            if forward {
+                                self.overview_menu_history.pop();
+                            } else {
+                                self.overview_menu_history.push(self.overview_menu(ctx));
+                            }
+                            self.slide_overview_menu(ctx, previous, !forward);
+                        }
+                    }
+                } else {
+                    let slide = &mut self.overview_menu_slide;
+                    slide.target = (progress + direction * g.swipe_delta).clamp(0., 1.);
+                    slide.value = motion::follow_slide(slide.value, slide.target, dt);
+                }
+                return;
+            }
+        }
+        let can_forward = !self.keyboard
+            && match self.page {
+                Page::Menu => true,
+                Page::Grid => !self.visible.is_empty(),
+                Page::Detail => self.selected.is_some(),
+                _ => false,
+            };
         if self.forward_drag
             || (can_forward
                 && !self.back_tracking
@@ -203,7 +384,9 @@ impl App {
         {
             if !self.forward_drag {
                 self.forward_drag = true;
+                self.forward_preview.target = self.forward_preview.value;
                 if self.page == Page::Grid {
+                    self.prepare_detail_zoom();
                     let i = motion::index(
                         self.x.target.round() as i32,
                         self.y.target.round() as i32,
@@ -213,19 +396,26 @@ impl App {
                 }
             }
             if g.swipe_released || !g.swipe_active || g.back || !ctx.input(|i| i.focused) {
-                let commit = g.swipe_released
-                    && !g.swipe_cancelled
-                    && !g.back
-                    && motion::back_should_commit(self.forward_preview.value, -g.swipe_velocity);
+                let velocity = (-g.swipe_velocity).clamp(-5., 5.);
+                let released =
+                    g.swipe_released && !g.swipe_cancelled && !g.back && ctx.input(|i| i.focused);
+                let progress = self.forward_preview.value;
+                let gesture_progress = self.forward_preview.target;
                 self.forward_drag = false;
                 self.forward_preview.target = 0.;
-                if commit {
-                    let progress = self.forward_preview.value;
-                    self.forward_preview.set(0.);
+                self.forward_preview.velocity = 0.;
+                if released && can_forward && motion::back_should_commit(gesture_progress, velocity)
+                {
                     if self.page == Page::Menu {
-                        self.back_commit = Some((true, progress));
-                        self.back_release_velocity = (-g.swipe_velocity).clamp(0., 5.);
                         self.action(ctx, Action::Menu(self.menu_index));
+                        if self.page == Page::Settings {
+                            self.settings_slide.value = progress;
+                            self.settings_slide.velocity = 0.;
+                            self.settings_y.value = 1. - progress;
+                            self.settings_y.velocity = 0.;
+                        } else if self.page == Page::Grid {
+                            self.back_commit = Some((true, progress));
+                        }
                     } else if self.page == Page::Grid {
                         let i = motion::index(
                             self.x.target.round() as i32,
@@ -234,17 +424,22 @@ impl App {
                         );
                         self.open(ctx, i);
                         self.detail.value = progress;
+                        self.detail.velocity = 0.;
                     } else if self.page == Page::Detail {
                         self.detail_action(ctx, 3);
                         self.overview.set(progress);
                         self.overview.target = 1.;
-                        self.overview.velocity = (-g.swipe_velocity).clamp(0., 5.);
+                        self.overview.velocity = 0.;
+                    }
+                    if self.page != Page::Menu {
+                        self.forward_preview.set(0.);
                     }
                 }
             } else {
-                self.forward_preview.value =
-                    (self.forward_preview.value - g.swipe_delta).clamp(0., 1.);
-                self.forward_preview.target = self.forward_preview.value;
+                let preview = &mut self.forward_preview;
+                preview.target = (preview.target - g.swipe_delta).clamp(0., 1.);
+                preview.value = motion::follow_slide(preview.value, preview.target, dt);
+                preview.velocity = 0.;
             }
             return;
         }
@@ -264,7 +459,7 @@ impl App {
             self.back_tracking = false;
             if g.swipe_released
                 && !g.swipe_cancelled
-                && motion::back_should_commit(self.back_preview.value, self.back_preview.velocity)
+                && motion::back_should_commit(self.back_preview.target, self.back_preview.velocity)
                 && can_back
             {
                 self.commit_gesture_back(ctx, true);
@@ -284,29 +479,29 @@ impl App {
         {
             self.back_swipe = true;
             self.back_tracking = true;
+            self.back_preview.target = self.back_preview.value;
             self.back_visual_swipe = true;
         }
         if self.back_swipe {
-            self.back_preview.value = (self.back_preview.value + g.swipe_delta).clamp(0., 1.);
-            self.back_preview.target = self.back_preview.value;
+            self.back_preview.target = (self.back_preview.target + g.swipe_delta).clamp(0., 1.);
+            self.back_preview.value =
+                motion::follow_slide(self.back_preview.value, self.back_preview.target, dt);
             self.back_preview.velocity = g.swipe_velocity.clamp(-5., 5.);
             return;
         }
         if g.released || (self.back_tracking && !g.active) {
-            if self.grid_pinch_zoom
-                && self.page == Page::Grid
-                && self.pending_open.is_none()
-                && self.zoom.target > 1.
-            {
-                self.zoom.target = 1.;
-            }
             self.grid_pinch_zoom = false;
+            if self.back_tracking {
+                if let Some(velocity) = g.pinch_velocity {
+                    self.back_preview.velocity = (-velocity / 0.24).clamp(-5., 5.);
+                }
+            }
             if g.released
                 && !g.pinch_cancelled
                 && self.back_tracking
                 && !self.pinch_latched
                 && can_back
-                && motion::back_should_commit(self.back_preview.value, self.back_preview.velocity)
+                && motion::back_should_commit(self.back_preview.target, self.back_preview.velocity)
             {
                 self.commit_gesture_back(ctx, false);
             }
@@ -318,6 +513,14 @@ impl App {
             if self.pinch_latched {
                 return;
             }
+            if self.page == Page::Detail
+                && !self.back_tracking
+                && (self.grid_pinch_zoom || g.zoom > 1. || self.detail_zoom.target > 1.001)
+            {
+                self.grid_pinch_zoom = true;
+                self.detail_zoom.target = (self.detail_zoom.target * g.zoom).clamp(1., MAX_ZOOM);
+                return;
+            }
             if can_back
                 && (self.back_tracking
                     || (!self.grid_pinch_zoom
@@ -325,13 +528,24 @@ impl App {
                         && (self.page != Page::Grid
                             || self.zoom.target <= 0.321 && self.zoom.value <= 0.325)))
             {
-                self.back_tracking = true;
+                if !self.back_tracking {
+                    self.back_preview.target = self.back_preview.value;
+                    self.back_tracking = true;
+                }
                 let delta = -g.zoom.ln() / 0.24;
-                self.back_preview.value = (self.back_preview.value + delta).clamp(0., 1.);
-                self.back_preview.target = self.back_preview.value;
+                self.back_preview.target = (self.back_preview.target + delta).clamp(0., 1.);
+                self.back_preview.value =
+                    motion::follow_slide(self.back_preview.value, self.back_preview.target, dt);
                 let weight = 1. - (-dt.max(0.001) / 0.035).exp();
-                self.back_preview.velocity = (self.back_preview.velocity
-                    + (delta / dt.max(0.008) - self.back_preview.velocity) * weight)
+                self.back_preview.velocity = g
+                    .pinch_velocity
+                    .map_or_else(
+                        || {
+                            self.back_preview.velocity
+                                + (delta / dt.max(0.008) - self.back_preview.velocity) * weight
+                        },
+                        |velocity| -velocity / 0.24,
+                    )
                     .clamp(-5., 5.);
                 self.back_visual_swipe = false;
                 return;
@@ -362,31 +576,40 @@ impl App {
                         self.action(ctx, Action::Filter);
                     }
                     self.sheet_drag = true;
+                    self.sheet.target = self.sheet.value;
                     self.sheet_velocity = self.sheet.velocity.clamp(-5., 5.);
                 }
                 if g.sheet_delta != 0. {
                     let delta = g.sheet_delta / (ctx.screen_rect().height() * 0.45).max(1.);
-                    self.sheet.value = (self.sheet.value + delta).clamp(0., 1.);
+                    self.sheet.target = (self.sheet.target + delta).clamp(0., 1.);
                     let weight = 1. - (-dt.max(0.001) / 0.035).exp();
                     self.sheet_velocity = (self.sheet_velocity
                         + (delta / dt.max(0.008) - self.sheet_velocity) * weight)
                         .clamp(-5., 5.);
                 }
-                self.sheet.target = self.sheet.value;
+                if let Some(velocity) = g.sheet_velocity {
+                    self.sheet_velocity =
+                        (velocity / (ctx.screen_rect().height() * 0.45).max(1.)).clamp(-5., 5.);
+                }
+                self.sheet.value = motion::follow_slide(self.sheet.value, self.sheet.target, dt);
                 return;
             }
             if self.sheet_drag && g.sheet_released {
                 self.sheet_drag = false;
+                if let Some(velocity) = g.sheet_velocity {
+                    self.sheet_velocity =
+                        (velocity / (ctx.screen_rect().height() * 0.45).max(1.)).clamp(-5., 5.);
+                }
                 let close = if g.swipe_cancelled {
                     self.sheet_started_closed
                 } else {
-                    motion::back_should_commit(1. - self.sheet.value, -self.sheet_velocity)
+                    motion::back_should_commit(1. - self.sheet.target, -self.sheet_velocity)
                 };
                 if close {
                     self.back(ctx);
                 }
                 self.sheet.target = if close { 0. } else { 1. };
-                self.sheet.velocity = self.sheet_velocity;
+                self.sheet.velocity = 0.;
                 return;
             }
         }
@@ -394,25 +617,53 @@ impl App {
             self.action(ctx, Action::Filter);
             return;
         }
+        if self.page == Page::Grid {
+            let shortcut = ctx.input(|i| {
+                if i.key_pressed(Key::Num3) {
+                    Action::Filter
+                } else if i.key_pressed(Key::Num1) {
+                    Action::Zoom(0.8)
+                } else if i.key_pressed(Key::Num2) {
+                    Action::Zoom(1.25)
+                } else {
+                    Action::None
+                }
+            });
+            if !matches!(shortcut, Action::None) {
+                self.pending_open = None;
+                self.action(ctx, shortcut);
+                return;
+            }
+        }
         let (up, down, left, right, enter, space, mouse) = ctx.input(|i| {
+            let enter = if self.page == Page::Playing {
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::Key {
+                            key: Key::Enter,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                })
+            } else {
+                i.key_pressed(Key::Enter)
+            };
             (
                 i.key_pressed(Key::ArrowUp),
                 i.key_pressed(Key::ArrowDown),
                 i.key_pressed(Key::ArrowLeft),
                 i.key_pressed(Key::ArrowRight),
-                i.key_pressed(Key::Enter) || i.pointer.button_pressed(PointerButton::Primary),
+                enter || i.pointer.button_pressed(PointerButton::Primary),
                 i.key_pressed(Key::Space),
                 i.pointer.any_pressed(),
             )
         });
         let generic = matches!(
             self.page,
-            Page::Login
-                | Page::Filter
-                | Page::Overview
-                | Page::Settings
-                | Page::Developer
-                | Page::KeyboardTest
+            Page::Login | Page::Filter | Page::Overview | Page::Settings | Page::KeyboardTest
         );
         if g.released {
             self.focus_pan = Vec2::ZERO;
@@ -571,6 +822,7 @@ impl App {
             return;
         }
         if self.page != Page::Grid
+            || self.detail.value > 0.001
             || (g.zoom - 1.).abs() > 0.001
             || g.swipe_active
             || g.sheet_active
@@ -579,26 +831,36 @@ impl App {
         }
         match self.page {
             Page::Grid => {
+                let scale = ctx.screen_rect().height() / 810.;
+                let cell_width = (142. * self.zoom.value * scale).max(10.);
+                let cell_height = (210. * self.zoom.value * scale).max(10.);
+                let direction = if self.invert_grid_pan { -1. } else { 1. };
                 if (g.zoom - 1.).abs() > 0.001 {
                     self.pending_open = None;
                     self.grid_pinch_zoom = true;
                     self.action(ctx, Action::Zoom(g.zoom));
                 }
-                if g.pan.length_sq() > 0.01 {
+                if self.detail.value <= 0.001 && g.pan.length_sq() > 0.01 {
                     self.pending_open = None;
-                    let scale = ctx.screen_rect().height() / 810.;
-                    let pan = if self.invert_grid_pan { -g.pan } else { g.pan };
-                    let delta = vec2(
-                        pan.x / (142. * self.zoom.value * scale).max(10.),
-                        pan.y / (210. * self.zoom.value * scale).max(10.),
-                    );
+                    let delta = direction * vec2(g.pan.x / cell_width, g.pan.y / cell_height);
                     self.x.target += delta.x;
                     self.y.target += delta.y;
                     self.grid_touch_pan = true;
                 }
                 if g.finger_released && std::mem::take(&mut self.grid_touch_pan) {
-                    self.x.target = self.x.target.round();
-                    self.y.target = self.y.target.round();
+                    let velocity = direction
+                        * vec2(
+                            g.pan_release_velocity.x / cell_width,
+                            g.pan_release_velocity.y / cell_height,
+                        );
+                    self.x.target = (self.x.target + (velocity.x * 0.14).clamp(-2.5, 2.5)).round();
+                    self.y.target = (self.y.target + (velocity.y * 0.14).clamp(-2.5, 2.5)).round();
+                    if velocity.x != 0. {
+                        self.x.velocity = velocity.x.clamp(-18., 18.);
+                    }
+                    if velocity.y != 0. {
+                        self.y.velocity = velocity.y.clamp(-18., 18.);
+                    }
                 }
                 if left {
                     self.x.target = self.x.target.round() - 1.;
@@ -618,13 +880,7 @@ impl App {
                         self.y.target.round() as i32,
                         self.visible.len(),
                     );
-                    if self.zoom.target < 0.99 {
-                        self.pending_open = None;
-                        self.focus(i, false);
-                        self.zoom.target = 1.;
-                    } else {
-                        self.focus(i, true);
-                    }
+                    self.focus(i);
                 }
                 if enter && self.visible.is_empty() {
                     self.action(ctx, Action::Filter);
@@ -649,7 +905,13 @@ impl App {
                         self.action(ctx, Action::Menu(self.menu_index));
                     }
                 } else {
-                    self.detail_index = (self.detail_index as i32 + step).clamp(0, 4) as usize;
+                    if step != 0 {
+                        self.detail_index = (self.detail_index as i32 + step).clamp(0, 4) as usize;
+                        if let Some(item) = &self.selected {
+                            self.detail_selections
+                                .insert(item.id.clone(), self.detail_index);
+                        }
+                    }
                     if enter {
                         self.detail_action(ctx, self.detail_index);
                     }
@@ -769,7 +1031,14 @@ impl App {
                             if self.volume_active {
                                 if d.x.abs() >= d.y.abs() {
                                     if let Some(p) = &mut self.player {
-                                        p.set_volume(p.volume + 5. * d.x.signum() as f64);
+                                        let previous = p.volume;
+                                        p.set_volume(previous + 5. * d.x.signum() as f64);
+                                        if p.volume != previous {
+                                            if let Err(e) = platform::save("volume.json", &p.volume)
+                                            {
+                                                self.notify(format!("Could not save volume: {e}"));
+                                            }
+                                        }
                                     }
                                 }
                             } else if d.y.abs() > d.x.abs() {

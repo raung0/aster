@@ -1,15 +1,42 @@
 use super::{paint::label_with_glow_mode, *};
 
+struct GridPreview<'a> {
+    items: &'a [Item],
+    position: Vec2,
+    loading: bool,
+}
+
 impl App {
-    pub(super) fn constellation(&self, p: &Painter, r: Rect, scale: f32) {
+    fn constellation(&self, p: &Painter, r: Rect, scale: f32, page: Page) {
         p.rect_filled(r, 0., Color32::BLACK);
-        let points: [Pos2; 76] = std::array::from_fn(|n| {
+        let menu = matches!(page, Page::Menu | Page::Settings);
+        let limit = r.height() * 0.22;
+        let mut points = Vec::with_capacity(if menu { 160 } else { 76 });
+        let offset = if menu {
+            self.menu_parallax()
+        } else {
+            Vec2::ZERO
+        };
+        for n in 0..76 {
             let n = n as f32;
             let x = (n * 0.6180339).fract() + 0.017 * (self.clock * 0.21 + n).sin();
             let y = (n * 0.41421356).fract() + 0.022 * (self.clock * 0.14 + n * 1.7).cos();
-            r.min + vec2(x * r.width(), y * r.height())
-        });
-        let limit = r.height() * 0.22;
+            if menu {
+                let x = (x + offset.x).rem_euclid(1.);
+                let y = (y + offset.y).rem_euclid(1.);
+                // Continue the field just past the edges so links scroll out with their stars.
+                for dy in [-1., 0., 1.] {
+                    for dx in [-1., 0., 1.] {
+                        let point = r.min + vec2((x + dx) * r.width(), (y + dy) * r.height());
+                        if r.expand(limit).contains(point) {
+                            points.push(point);
+                        }
+                    }
+                }
+            } else {
+                points.push(r.min + vec2(x * r.width(), y * r.height()));
+            }
+        }
         let limit_sq = limit * limit;
         for i in 0..points.len() {
             for j in i + 1..points.len() {
@@ -17,13 +44,24 @@ impl App {
                 if distance_sq < limit_sq {
                     p.line_segment(
                         [points[i], points[j]],
-                        Stroke::new(scale, white(0.14 * (1. - distance_sq.sqrt() / limit))),
+                        Stroke::new(scale, white(0.10 * (1. - distance_sq.sqrt() / limit))),
                     );
                 }
             }
-            p.circle_filled(points[i], 1.7 * scale, white(0.28));
+            p.circle_filled(points[i], 1.7 * scale, white(0.21));
         }
         gradient(p, r, black(0.30), black(0.), true);
+    }
+
+    fn menu_parallax(&self) -> Vec2 {
+        let settings = self.settings_slide.value.clamp(0., 1.);
+        let submenu = self.language_slide.value.clamp(0., 1.);
+        let child = self.language_child_slide.value.clamp(0., 1.);
+        let quit = self.quit_slide.value.clamp(0., 1.);
+        vec2(
+            0.03 * quit - 0.009 * settings - 0.035 * submenu - 0.05 * child,
+            0.,
+        )
     }
     pub(super) fn paint_live_background(
         &self,
@@ -41,6 +79,7 @@ impl App {
                 &background.with_clip_rect(rect.intersect(viewport)),
                 rect,
                 scale,
+                page,
             );
         }
     }
@@ -185,9 +224,9 @@ impl App {
                 },
             ]
         };
-        let z = self.zoom.value.clamp(0.85, 1.25);
+        let z = self.detail_zoom.value.clamp(1., MAX_ZOOM);
         let poster = vec2(203., 301.) * s * z;
-        let font = s.min(poster.y / 340.);
+        let font = poster.y / 340.;
         let measure = |text: &str, size: f32| {
             p.layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::WHITE)
                 .size()
@@ -202,7 +241,7 @@ impl App {
             .max(menu_width)
             .max(measure(&item.metadata(), 20. * font));
         let available = (r.width() - poster.x - 72. * s)
-            .min(480. * s)
+            .min(480. * s * z.max(1.))
             .min(r.width() * 0.60)
             .max(1.);
         let width = desired.min(available).max(menu_width.min(available));
@@ -215,16 +254,56 @@ impl App {
         })
     }
     pub(super) fn grid(&mut self, _ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+        self.paint_grid(p, r, s, None);
+        Action::None
+    }
+
+    pub(super) fn preview_grid(&mut self, p: &Painter, r: Rect, s: f32, key: &str) {
+        let cached = self.warm_libraries.get(key).cloned();
+        let items = cached.as_deref().unwrap_or_default();
+        let position = self
+            .grid_positions
+            .get(key)
+            .and_then(|(id, x, y)| {
+                let i = items.iter().position(|item| item.id == *id)?;
+                let (x, y) = motion::nearest(i, items.len(), *x, *y);
+                Some(vec2(x, y))
+            })
+            .unwrap_or(Vec2::ZERO);
+        self.paint_grid(
+            p,
+            r,
+            s,
+            Some(GridPreview {
+                items,
+                position,
+                loading: cached.is_none(),
+            }),
+        );
+    }
+
+    fn paint_grid(&mut self, p: &Painter, r: Rect, s: f32, preview: Option<GridPreview<'_>>) {
         p.rect_filled(r, 0., Color32::BLACK);
-        let n = self.visible.len();
-        let transition = ((self.clock - self.filter_started) / 0.35).clamp(0., 1.);
+        let n = preview
+            .as_ref()
+            .map_or(self.visible.len(), |preview| preview.items.len());
+        let transition = if preview.is_some() {
+            1.
+        } else {
+            ((self.clock - self.filter_started) / 0.35).clamp(0., 1.)
+        };
         let blend = transition * transition * (3. - 2. * transition);
         if n == 0 && transition >= 1. {
-            self.filter_cards.clear();
+            if preview.is_none() {
+                self.filter_cards.clear();
+            }
             centered(
                 p,
                 r,
-                if self.busy {
+                if preview
+                    .as_ref()
+                    .map_or(self.busy, |preview| preview.loading)
+                {
                     "loading library…"
                 } else {
                     "nothing to show"
@@ -232,14 +311,24 @@ impl App {
                 28. * s,
                 white(0.7),
             );
-            return Action::None;
+            return;
         }
-        let z = self.zoom.value.clamp(0.32, 1.8);
+        let (z, shift, position, detail) = if let Some(preview) = &preview {
+            (1., 0., preview.position, 0.)
+        } else {
+            (
+                self.rendered_grid_zoom(),
+                self.detail_shift(p, r, s),
+                vec2(self.x.value, self.y.value),
+                self.detail.value,
+            )
+        };
         let pitch = vec2(142. * s, 210. * s) * z;
         let tile = pitch - vec2(7., 7.) * s * z;
-        let center = r.center() + vec2(self.detail_shift(p, r, s), 0.);
-        let cx = self.x.value;
-        let cy = self.y.value;
+        let center = r.center() + vec2(shift, 0.);
+        let cx = position.x;
+        let cy = position.y;
+        let showing_detail = preview.is_none() && (detail > 0.001 || self.page == Page::Detail);
         // Bound the lattice by the viewport and the largest possible poster.
         let margin = tile * 0.74;
         let first = (r.min - center - margin) / pitch + vec2(cx, cy);
@@ -265,12 +354,21 @@ impl App {
         cards.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Request artwork from the center outward, then paint back to front.
         for (_, _, _, _, _, index, artwork) in &mut cards {
-            let item = self.items[self.visible[*index]].clone();
+            let item = preview
+                .as_ref()
+                .map_or_else(
+                    || &self.items[self.visible[*index]],
+                    |preview| &preview.items[*index],
+                )
+                .clone();
             let texture = self.image(&item, "Primary");
             *artwork = Some((item, texture));
         }
-        let action = Action::None;
-        let mut rendered = std::mem::take(&mut self.filter_cards);
+        let mut rendered = if preview.is_none() {
+            std::mem::take(&mut self.filter_cards)
+        } else {
+            Vec::new()
+        };
         rendered.clear();
         let mut previous = if transition < 1. {
             self.filter_from_cards.clone()
@@ -278,7 +376,7 @@ impl App {
             Vec::new()
         };
         for (_, mut rr, x, y, lift, _, artwork) in cards.into_iter().rev() {
-            if (self.detail.value > 0.001 || self.page == Page::Detail)
+            if showing_detail
                 && self.selected.is_some()
                 && x == cx.round() as i32
                 && y == cy.round() as i32
@@ -323,23 +421,26 @@ impl App {
                 rr,
                 &item,
                 texture.as_ref(),
-                (0.65 + 0.35 * lift) * (1. - self.detail.value * 0.35) * opacity,
+                (0.65 + 0.35 * lift) * (1. - detail * 0.35) * opacity,
             );
-            rendered.push((item, rr, opacity));
+            if preview.is_none() {
+                rendered.push((item, rr, opacity));
+            }
         }
         for (item, rect, alpha) in previous {
             let alpha = alpha * (1. - blend);
             self.poster(p, rect, &item, alpha * 0.65);
             rendered.push((item, rect, alpha));
         }
-        self.filter_cards = rendered;
-        if transition >= 1. {
-            self.filter_from_cards.clear();
+        if preview.is_none() {
+            self.filter_cards = rendered;
+            if transition >= 1. {
+                self.filter_from_cards.clear();
+            }
         }
-        if self.detail.value > 0.001 || self.page == Page::Detail {
-            p.rect_filled(r, 0., black(self.detail.value * 0.48));
+        if showing_detail {
+            p.rect_filled(r, 0., black(detail * 0.48));
         }
-        action
     }
     pub(super) fn detail_panel(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
         let Some(item) = self.selected.clone() else {
@@ -367,7 +468,7 @@ impl App {
                 p.rect_filled(r, 0., black(self.trailer.value * 0.25));
             }
         }
-        let z = self.zoom.value.clamp(0.32, 1.8);
+        let z = self.rendered_grid_zoom();
         let tile = vec2(135., 203.) * s * z;
         let dx = self.x.value.round() - self.x.value;
         let dy = self.y.value.round() - self.y.value;
@@ -735,11 +836,9 @@ impl App {
             }
             top += 57. * s;
         }
-        let bottom = r.bottom() - if self.keyboard { 280. * s } else { 20. * s };
+        let bottom = (r.bottom() - 20. * s).min(self.keyboard_area(r, s).top() - 10. * s);
         let step = 31. * s;
-        let count = ((bottom - top + (1. - t) * r.height()) / step)
-            .floor()
-            .max(0.) as usize;
+        let count = ((bottom - top) / step).floor().max(0.) as usize;
         match self.filter {
             Filter::Search => {
                 self.list_offset = self
@@ -773,7 +872,7 @@ impl App {
                         a = Action::SearchResult(i);
                     }
                 }
-                if self.visible.is_empty() {
+                if self.visible.is_empty() && count > 0 {
                     label(
                         p,
                         pos2(r.left() + 38. * s, top + 15. * s),
@@ -849,6 +948,7 @@ impl App {
         a
     }
     pub(super) fn overview_ui(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+        self.overview_forward_targets.clear();
         let Some(item) = self.selected.clone() else {
             return Action::Back;
         };
@@ -958,11 +1058,77 @@ impl App {
             black(0.),
             true,
         );
-        // The artwork enters from the right; the controls enter independently from the left.
-        let x = r.left() + 62. * s - r.width() * (1. - t);
+        let mut menu = self.overview_menu(ui.ctx());
+        let controls = r.translate(vec2(-r.width() * (1. - t), 0.));
+        let (start, header_action) = self.overview_header(ui, p, controls, s, t, &item);
+        let actions_clip = p.clip_rect().intersect(Rect::from_min_max(
+            pos2(p.clip_rect().left(), start),
+            p.clip_rect().right_bottom(),
+        ));
+        if !actions_clip.is_positive() {
+            return header_action;
+        }
+        let actions_painter = p.with_clip_rect(actions_clip);
+        let p = &actions_painter;
+        let progress = self.overview_menu_slide.value.clamp(0., 1.);
+        let key = GestureFocus::id();
+        let action = if let Some((mut outgoing, forward)) = self.overview_menu_outgoing {
+            let enabled = ui.ctx().data_mut(|d| {
+                let focus = d.get_temp_mut_or_default::<GestureFocus>(key);
+                std::mem::replace(&mut focus.enabled, false)
+            });
+            let distance = if forward { r.width() } else { -r.width() };
+            for (panel, offset) in [
+                (&mut outgoing, -progress * distance),
+                (&mut menu, (1. - progress) * distance),
+            ] {
+                let rect = controls.translate(vec2(offset, 0.));
+                let clip = p.clip_rect().intersect(rect);
+                if clip.is_positive() {
+                    self.overview_content(
+                        ui,
+                        &p.with_clip_rect(clip),
+                        rect,
+                        s,
+                        t,
+                        &item,
+                        start,
+                        panel,
+                    );
+                }
+            }
+            ui.ctx()
+                .data_mut(|d| d.get_temp_mut_or_default::<GestureFocus>(key).enabled = enabled);
+            Action::None
+        } else {
+            if let Some(selected) = self.overview_menu_focus.take() {
+                ui.ctx().data_mut(|d| {
+                    d.get_temp_mut_or_default::<GestureFocus>(key).selected = Some(selected)
+                });
+            }
+            self.overview_content(ui, p, controls, s, t, &item, start, &mut menu)
+        };
+        self.list_offset = menu.offset;
+        if matches!(action, Action::None) {
+            header_action
+        } else {
+            action
+        }
+    }
+
+    fn overview_header(
+        &mut self,
+        ui: &mut Ui,
+        p: &Painter,
+        r: Rect,
+        s: f32,
+        t: f32,
+        item: &Item,
+    ) -> (f32, Action) {
+        let x = r.left() + 62. * s;
         let w = r.width() * 0.57;
         let mut a = Action::None;
-        let start = if let Some(logo) = self.image(&item, "Logo") {
+        let start = if let Some(logo) = self.image(item, "Logo") {
             let aspect = logo.size_vec2().x / logo.size_vec2().y.max(1.);
             let size = vec2((175. * s * aspect).min(w), 175. * s);
             let actual = vec2(size.x, size.x / aspect);
@@ -985,118 +1151,6 @@ impl App {
             p.galley(pos2(x, y), g.clone(), white(t));
             y + g.size().y + 28. * s
         };
-        if self.browsing {
-            let mut entries: Vec<(String, Action)> = vec![];
-            if self.season.is_none() {
-                let mut seasons = self
-                    .episodes
-                    .iter()
-                    .filter_map(|e| e.parent_index_number)
-                    .collect::<Vec<_>>();
-                seasons.sort();
-                seasons.dedup();
-                for n in seasons {
-                    let name = self
-                        .seasons
-                        .iter()
-                        .find(|e| e.index_number == Some(n))
-                        .map(|e| e.name.clone())
-                        .unwrap_or_else(|| format!("season {n}"));
-                    entries.push((name, Action::Season(Some(n))));
-                }
-            }
-            // Keep the existing vertical focus order, but show season artwork beside
-            // each season name. Episode rows retain their compact layout.
-            if self.season.is_none() && !entries.is_empty() {
-                let available = (r.bottom() - start - 22. * s).max(0.);
-                let step = (126. * s).min(available);
-                if step < 32. * s {
-                    return a;
-                }
-                let count = (available / step).floor().max(1.) as usize;
-                self.list_offset = self.list_offset.min(entries.len().saturating_sub(count));
-                for (i, (name, act)) in entries
-                    .into_iter()
-                    .enumerate()
-                    .skip(self.list_offset)
-                    .take(count)
-                {
-                    let rr = Rect::from_min_size(
-                        pos2(x, start + (i - self.list_offset) as f32 * step),
-                        vec2(w, step),
-                    );
-                    let response = hit(ui, rr, ("episode", i));
-                    let cover_h = step - 12. * s;
-                    let cover = Rect::from_min_size(
-                        rr.min + vec2(0., 6. * s),
-                        vec2(cover_h * 2. / 3., cover_h),
-                    );
-                    let season_item = match &act {
-                        Action::Season(Some(n)) => self
-                            .seasons
-                            .iter()
-                            .find(|e| e.index_number == Some(*n))
-                            .cloned(),
-                        _ => None,
-                    };
-                    let art = season_item
-                        .as_ref()
-                        .and_then(|season| self.image(season, "Primary"));
-                    if let Some(texture) = art.or_else(|| self.image(&item, "Primary")) {
-                        tex_fit(p, cover, &texture, t);
-                    } else {
-                        p.rect_filled(cover, 0., white(t * 0.06));
-                    }
-                    let text_x = cover.right() + 16. * s;
-                    let clipped = p.with_clip_rect(Rect::from_min_max(
-                        pos2(text_x - 8. * s, rr.top()),
-                        rr.right_bottom(),
-                    ));
-                    label(
-                        &clipped,
-                        pos2(text_x, rr.center().y),
-                        &name,
-                        23. * s,
-                        t * if response.hovered() { 1. } else { 0.78 },
-                        response.hovered(),
-                    );
-                    if response.clicked() {
-                        a = act;
-                    }
-                }
-                return a;
-            }
-            if self.season.is_some() || entries.is_empty() {
-                for e in self
-                    .episodes
-                    .iter()
-                    .filter(|e| self.season.is_none_or(|s| e.parent_index_number == Some(s)))
-                {
-                    entries.push((
-                        format!("{:02}  {}", e.index_number.unwrap_or(0), e.name),
-                        Action::Play(e.clone(), true),
-                    ));
-                }
-            }
-            let step = 37. * s;
-            let count = ((r.bottom() - start - 22. * s) / step).floor().max(1.) as usize;
-            self.list_offset = self.list_offset.min(entries.len().saturating_sub(count));
-            for (i, (name, act)) in entries
-                .into_iter()
-                .enumerate()
-                .skip(self.list_offset)
-                .take(count)
-            {
-                let rr = Rect::from_min_size(
-                    pos2(x, start + (i - self.list_offset) as f32 * step),
-                    vec2(w, step),
-                );
-                if row(ui, p, rr, &name, 23. * s, false, ("episode", i), t) {
-                    a = act;
-                }
-            }
-            return a;
-        }
         let desc = item
             .overview
             .as_deref()
@@ -1156,19 +1210,20 @@ impl App {
             let rr = Rect::from_min_size(anchor - vec2(0., suffix.size().y * 0.5), suffix.size());
             // Do not register an invisible or clipped action in the focus graph.
             if t > 0.01 && (t < 0.999 || r.contains_rect(rr)) {
-                let response = hit(ui, rr, "read-more");
-                label(p, rr.left_center(), toggle, 18. * s, t, response.hovered());
+                let response = self
+                    .overview_menu_outgoing
+                    .is_none()
+                    .then(|| hit(ui, rr, "read-more"));
+                let hovered = response.as_ref().is_some_and(|response| response.hovered());
+                label(p, rr.left_center(), toggle, 18. * s, t, hovered);
                 p.line_segment(
                     [
                         pos2(rr.left(), rr.bottom() - 1. * s),
                         pos2(rr.right(), rr.bottom() - 1. * s),
                     ],
-                    Stroke::new(
-                        1.0_f32,
-                        white(t * if response.hovered() { 1. } else { 0.65 }),
-                    ),
+                    Stroke::new(1.0_f32, white(t * if hovered { 1. } else { 0.65 })),
                 );
-                if response.clicked() {
+                if response.is_some_and(|response| response.clicked()) {
                     a = Action::ReadMore;
                 }
             }
@@ -1195,6 +1250,138 @@ impl App {
             gx += width + 8. * s;
         }
         y += 47. * s;
+        (y, a)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn overview_content(
+        &mut self,
+        ui: &mut Ui,
+        p: &Painter,
+        r: Rect,
+        s: f32,
+        t: f32,
+        item: &Item,
+        start: f32,
+        menu: &mut OverviewMenu,
+    ) -> Action {
+        let x = r.left() + 62. * s;
+        let w = r.width() * 0.57;
+        let mut a = Action::None;
+        if menu.browsing {
+            let mut entries: Vec<(String, Action)> = vec![];
+            if menu.season.is_none() {
+                let mut seasons = self
+                    .episodes
+                    .iter()
+                    .filter_map(|e| e.parent_index_number)
+                    .collect::<Vec<_>>();
+                seasons.sort();
+                seasons.dedup();
+                for n in seasons {
+                    let name = self
+                        .seasons
+                        .iter()
+                        .find(|e| e.index_number == Some(n))
+                        .map(|e| e.name.clone())
+                        .unwrap_or_else(|| format!("season {n}"));
+                    entries.push((name, Action::Season(Some(n))));
+                }
+            }
+            // Keep the existing vertical focus order, but show season artwork beside
+            // each season name. Episode rows retain their compact layout.
+            if menu.season.is_none() && !entries.is_empty() {
+                let available = (r.bottom() - start - 22. * s).max(0.);
+                let step = (126. * s).min(available);
+                if step < 32. * s {
+                    return a;
+                }
+                let count = (available / step).floor().max(1.) as usize;
+                menu.offset = menu.offset.min(entries.len().saturating_sub(count));
+                for (i, (name, act)) in entries
+                    .into_iter()
+                    .enumerate()
+                    .skip(menu.offset)
+                    .take(count)
+                {
+                    let rr = Rect::from_min_size(
+                        pos2(x, start + (i - menu.offset) as f32 * step),
+                        vec2(w, step),
+                    );
+                    let response = hit(ui, rr, ("episode", i));
+                    self.register_overview_submenu(ui, ("episode", i), &act, t);
+                    let cover_h = step - 12. * s;
+                    let cover = Rect::from_min_size(
+                        rr.min + vec2(0., 6. * s),
+                        vec2(cover_h * 2. / 3., cover_h),
+                    );
+                    let season_item = match &act {
+                        Action::Season(Some(n)) => self
+                            .seasons
+                            .iter()
+                            .find(|e| e.index_number == Some(*n))
+                            .cloned(),
+                        _ => None,
+                    };
+                    let art = season_item
+                        .as_ref()
+                        .and_then(|season| self.image(season, "Primary"));
+                    if let Some(texture) = art.or_else(|| self.image(item, "Primary")) {
+                        tex_fit(p, cover, &texture, t);
+                    } else {
+                        p.rect_filled(cover, 0., white(t * 0.06));
+                    }
+                    let text_x = cover.right() + 16. * s;
+                    let clipped = p.with_clip_rect(Rect::from_min_max(
+                        pos2(text_x - 8. * s, rr.top()),
+                        rr.right_bottom(),
+                    ));
+                    label(
+                        &clipped,
+                        pos2(text_x, rr.center().y),
+                        &name,
+                        23. * s,
+                        t * if response.hovered() { 1. } else { 0.78 },
+                        response.hovered(),
+                    );
+                    if response.clicked() {
+                        a = act;
+                    }
+                }
+                return a;
+            }
+            if menu.season.is_some() || entries.is_empty() {
+                for e in self
+                    .episodes
+                    .iter()
+                    .filter(|e| menu.season.is_none_or(|s| e.parent_index_number == Some(s)))
+                {
+                    entries.push((
+                        format!("{:02}  {}", e.index_number.unwrap_or(0), e.name),
+                        Action::Play(e.clone(), true),
+                    ));
+                }
+            }
+            let step = 37. * s;
+            let count = ((r.bottom() - start - 22. * s) / step).floor().max(1.) as usize;
+            menu.offset = menu.offset.min(entries.len().saturating_sub(count));
+            for (i, (name, act)) in entries
+                .into_iter()
+                .enumerate()
+                .skip(menu.offset)
+                .take(count)
+            {
+                let rr = Rect::from_min_size(
+                    pos2(x, start + (i - menu.offset) as f32 * step),
+                    vec2(w, step),
+                );
+                if row(ui, p, rr, &name, 23. * s, false, ("episode", i), t) {
+                    a = act;
+                }
+            }
+            return a;
+        }
+        let y = start;
         let actions = if item.kind == "Series" {
             let e = self.current_episode();
             let suffix = e
@@ -1303,6 +1490,7 @@ impl App {
             if t >= 0.999 && !r.contains_rect(rr) {
                 continue;
             }
+            self.register_overview_submenu(ui, ("overview", i), &act, t);
             if row(ui, p, rr, &name, label_size, false, ("overview", i), t) {
                 a = act;
             }
@@ -1327,6 +1515,15 @@ impl App {
             }
         }
         a
+    }
+
+    fn register_overview_submenu(&mut self, ui: &Ui, id: (&str, usize), action: &Action, t: f32) {
+        if t >= 0.999 && self.overview_menu_outgoing.is_none() {
+            if let Action::Season(season) = action {
+                self.overview_forward_targets
+                    .push((ui.id().with(id), *season));
+            }
+        }
     }
 }
 

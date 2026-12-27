@@ -455,7 +455,10 @@ fn player_icon_glow(p: &Painter, center: Pos2, size: f32, name: &str, alpha: f32
 impl App {
     pub(super) fn ensure_player(&mut self, ctx: &Context) -> bool {
         if self.player.is_none() {
-            match player::Player::new(ctx) {
+            let volume = platform::load::<f64>("volume.json")
+                .filter(|volume| (0. ..=100.).contains(volume))
+                .unwrap_or(100.);
+            match player::Player::new(ctx, volume) {
                 Ok(p) => self.player = Some(p),
                 Err(e) => {
                     self.notify(e);

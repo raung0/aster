@@ -22,7 +22,7 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(ctx: &egui::Context) -> Result<Self, String> {
+    pub fn new(ctx: &egui::Context, volume: f64) -> Result<Self, String> {
         let document = web_sys::window()
             .and_then(|window| window.document())
             .ok_or("Browser document is unavailable")?;
@@ -31,6 +31,7 @@ impl Player {
             .ok()
             .and_then(|element| element.dyn_into::<HtmlVideoElement>().ok())
             .ok_or("Could not create browser video player")?;
+        video.set_volume(volume / 100.);
         video.set_cross_origin(Some("anonymous"));
         let _ = video.set_attribute("playsinline", "");
         let canvas = document
@@ -57,7 +58,7 @@ impl Player {
             position: 0.,
             duration: 0.,
             paused: true,
-            volume: 100.,
+            volume,
             loaded: false,
             ended: false,
             error: None,

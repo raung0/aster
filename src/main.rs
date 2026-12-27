@@ -3,6 +3,8 @@ mod app;
 mod input;
 mod jellyfin;
 mod motion;
+#[cfg(not(target_arch = "wasm32"))]
+mod phone;
 mod platform;
 mod player;
 
@@ -23,6 +25,14 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             input::install_native_phases();
             let mut app = App::new(&cc.egui_ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            match phone::Controller::start(&cc.egui_ctx) {
+                Ok(controller) => {
+                    eprintln!("Phone touchpad: {}", controller.url);
+                    app.phone = Some(controller);
+                }
+                Err(err) => eprintln!("Could not start phone touchpad: {err}"),
+            }
             app.restore_session(&cc.egui_ctx);
             Ok(Box::new(app))
         }),

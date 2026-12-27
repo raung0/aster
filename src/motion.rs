@@ -1,4 +1,11 @@
 //! Frame-rate independent, critically damped spring and a toroidal poster lattice.
+const SLIDE_SPEED: f32 = 4.2;
+
+pub fn follow_slide(position: f32, target: f32, dt: f32) -> f32 {
+    let step = SLIDE_SPEED * dt.clamp(0., 0.1);
+    position + (target - position).clamp(-step, step)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
     pub value: f32,
@@ -34,6 +41,21 @@ impl Spring {
     pub fn set(&mut self, v: f32) {
         *self = Self::new(v);
     }
+
+    pub fn update_slide(&mut self, dt: f32, rate: f32) {
+        let dt = dt.clamp(0., 0.1);
+        if dt == 0. {
+            return;
+        }
+        let previous = self.value;
+        self.velocity = self.velocity.clamp(-SLIDE_SPEED, SLIDE_SPEED);
+        self.update(dt, rate);
+        let limited = follow_slide(previous, self.value, dt);
+        if limited != self.value {
+            self.velocity = (limited - previous) / dt;
+            self.value = limited;
+        }
+    }
 }
 /// Project a short release trajectory, rather than deciding on distance alone.
 pub fn back_should_commit(progress: f32, velocity: f32) -> bool {
@@ -62,6 +84,24 @@ pub fn nearest(i: usize, n: usize, x: f32, y: f32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slide_speed_caps_drag_and_settling() {
+        let dt = 1. / 60.;
+        let limit = SLIDE_SPEED * dt;
+        assert_eq!(follow_slide(0., 1., dt), limit);
+        assert_eq!(follow_slide(0., 0.01, dt), 0.01);
+        let mut slide = Spring::new(0.);
+        slide.target = 1.;
+        slide.velocity = 100.;
+        for _ in 0..180 {
+            let previous = slide.value;
+            slide.update_slide(dt, 16.);
+            assert!(slide.value - previous <= limit + 0.000001);
+        }
+        assert_eq!(slide.value, 1.);
+        assert!(!slide.is_moving());
+    }
+
     #[test]
     fn back_release_projection() {
         assert!(back_should_commit(0.25, 2.));
