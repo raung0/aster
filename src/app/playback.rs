@@ -75,7 +75,7 @@ impl App {
                 }
             })
             .unwrap_or_default();
-        label(p, r.min + vec2(36. * s, 22. * s), &title, 24. * s, a, false);
+        label(p, r.min + vec2(36. * s, 36. * s), &title, 24. * s, a, false);
         let favorite = self
             .playback_item
             .as_ref()
