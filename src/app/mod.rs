@@ -58,7 +58,7 @@ enum Reply {
 }
 struct ResumeArtwork {
     texture: TextureHandle,
-    row: usize,
+    row: f32,
 }
 
 struct ImageJob {

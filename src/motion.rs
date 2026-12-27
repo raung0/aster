@@ -61,6 +61,10 @@ impl Spring {
 pub fn back_should_commit(progress: f32, velocity: f32) -> bool {
     progress > 0.025 && (progress + velocity.clamp(-5., 5.) * 0.16) >= 0.5
 }
+pub fn wrap_selection(index: usize, step: i32, count: usize) -> usize {
+    (index as i64 + i64::from(step)).rem_euclid(count.max(1) as i64) as usize
+}
+
 pub fn dimensions(n: usize) -> (i32, i32) {
     let c = ((n.max(1) as f32 * 1.8).sqrt().ceil() as i32).max(1);
     (c, ((n.max(1) as i32 + c - 1) / c).max(1))

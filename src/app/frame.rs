@@ -456,6 +456,7 @@ impl eframe::App for App {
                                 | Page::KeyboardTest
                         );
                     f.targets.clear();
+                    f.menu_list = None;
                 });
                 let mut a = match self.page {
                     Page::Login => self.login_ui(ui, &p, r, s),

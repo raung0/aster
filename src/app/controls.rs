@@ -109,12 +109,8 @@ impl App {
                 )
             });
             self.scroll_acc += g.pan.y;
-            if up || self.scroll_acc < -35. {
-                self.quit_index = 0;
-                self.scroll_acc = 0.;
-            }
-            if down || self.scroll_acc > 35. {
-                self.quit_index = 1;
+            if up || down || self.scroll_acc.abs() > 35. {
+                self.quit_index = motion::wrap_selection(self.quit_index, 1, 2);
                 self.scroll_acc = 0.;
             }
             if enter {
@@ -676,7 +672,6 @@ impl App {
             !self.pointer_lock.as_ref().is_some_and(|lock| lock.locked()),
             ctx.input(|i| i.key_pressed(Key::Enter)),
         );
-        let mut edge_scroll = 0;
         let key = GestureFocus::id();
         ctx.data_mut(|d| {
             let f = d.get_temp_mut_or_default::<GestureFocus>(key);
@@ -775,47 +770,67 @@ impl App {
                     } else {
                         vec2(0., v.y.signum())
                     };
-                    if let Some((_, origin)) =
+                    if let Some((selected, origin)) =
                         f.targets.iter().find(|(id, _)| Some(*id) == f.selected)
                     {
                         let origin = origin.center();
-                        let previous = f.selected;
-                        f.selected = f
+                        let menu_vertical = dir.y != 0.
+                            && matches!(self.page, Page::Settings | Page::Filter | Page::Overview);
+                        let list = f.menu_list.filter(|_| menu_vertical);
+                        let hidden =
+                            list.and_then(|list| list.hidden_neighbor(*selected, dir.y > 0.));
+                        let next = f
                             .targets
                             .iter()
                             .filter_map(|(id, rect)| {
                                 let offset = rect.center() - origin;
                                 let forward = offset.dot(dir);
-                                if forward <= 1. {
-                                    return None;
-                                }
                                 let side = (offset - dir * forward).length();
-                                if self.keyboard {
-                                    // Horizontal moves stay in the current row; vertical moves
-                                    // choose the adjacent row before comparing horizontal distance.
-                                    if dir.x != 0. && side > 1. {
-                                        return None;
-                                    }
-                                    let score = if dir.y != 0. {
-                                        forward * 1000. + side
-                                    } else {
-                                        forward
-                                    };
-                                    Some((*id, score))
-                                } else {
-                                    Some((*id, forward + side * 4.))
-                                }
+                                (forward > 1.).then_some((*id, forward + side * 4.))
                             })
-                            .min_by(|a, b| a.1.total_cmp(&b.1))
-                            .map(|(id, _)| id)
-                            .or(f.selected);
-                        if previous == f.selected && !self.keyboard {
-                            edge_scroll = dir.y as i32;
+                            .min_by(|a, b| a.1.total_cmp(&b.1));
+
+                        if let Some((list, row)) = list.zip(hidden) {
+                            self.list_offset = list.reveal(row);
+                            f.selected = Some(list.id(row));
+                        } else if let Some((id, _)) = next {
+                            f.selected = Some(id);
+                        } else if menu_vertical {
+                            let edge = f
+                                .targets
+                                .iter()
+                                .min_by(|(_, a), (_, b)| {
+                                    (a.center().y * dir.y)
+                                        .total_cmp(&(b.center().y * dir.y))
+                                        .then_with(|| {
+                                            (a.center().x - origin.x)
+                                                .abs()
+                                                .total_cmp(&(b.center().x - origin.x).abs())
+                                        })
+                                })
+                                .map(|(id, _)| *id);
+                            if let Some(list) = list {
+                                let row = if dir.y > 0. { 0 } else { list.len - 1 };
+                                let visible_edge = if dir.y > 0. {
+                                    list.offset
+                                } else {
+                                    list.offset + list.count - 1
+                                };
+                                if edge == Some(list.id(visible_edge)) {
+                                    self.list_offset = list.reveal(row);
+                                    f.selected = Some(list.id(row));
+                                } else {
+                                    f.selected = edge;
+                                }
+                            } else {
+                                f.selected = edge;
+                            }
                         }
                     }
                 }
             }
             f.targets.clear();
+            f.menu_list = None;
         });
         if self.page == Page::Playing && g.menu {
             self.back(ctx);
@@ -898,16 +913,29 @@ impl App {
                     0
                 };
                 if self.page == Page::Menu {
-                    self.menu_index = (self.menu_index as i32 + step)
-                        .clamp(0, (self.libraries.len() + MENU_SUBMENUS.len() - 1) as i32)
-                        as usize;
+                    self.menu_index = motion::wrap_selection(
+                        self.menu_index,
+                        step,
+                        self.libraries.len() + MENU_SUBMENUS.len(),
+                    );
                     if enter {
                         self.action(ctx, Action::Menu(self.menu_index));
                     }
                 } else if self.page == Page::ContinueWatching {
-                    self.resume_index = (self.resume_index as i32 + step)
-                        .clamp(0, self.resume_items.len().saturating_sub(1) as i32)
-                        as usize;
+                    let next =
+                        motion::wrap_selection(self.resume_index, step, self.resume_items.len());
+                    if self.resume_index.abs_diff(next) > 1 {
+                        let shift = next as f32 - self.resume_scroll.value;
+                        for art in self
+                            .resume_art
+                            .iter_mut()
+                            .chain(self.resume_art_previous.iter_mut())
+                        {
+                            art.row += shift;
+                        }
+                        self.resume_scroll.set(next as f32);
+                    }
+                    self.resume_index = next;
                     if enter {
                         if let Some(item) = self.resume_items.get(self.resume_index).cloned() {
                             self.begin_play(ctx, item, true);
@@ -917,7 +945,7 @@ impl App {
                     }
                 } else {
                     if step != 0 {
-                        self.detail_index = (self.detail_index as i32 + step).clamp(0, 4) as usize;
+                        self.detail_index = motion::wrap_selection(self.detail_index, step, 5);
                         if let Some(item) = &self.selected {
                             self.detail_selections
                                 .insert(item.id.clone(), self.detail_index);
@@ -928,14 +956,7 @@ impl App {
                     }
                 }
             }
-            Page::Filter | Page::Overview => {
-                if !self.keyboard
-                    && (self.page == Page::Filter || self.browsing)
-                    && edge_scroll != 0
-                {
-                    self.list_offset = (self.list_offset as i32 + edge_scroll).max(0) as usize;
-                }
-            }
+            Page::Filter | Page::Overview => {}
             Page::Playing => {
                 if mouse || g.active || space || up || down || left || right || enter {
                     self.last_touch = self.clock;
@@ -962,9 +983,11 @@ impl App {
                             self.playback_pan +=
                                 g.pan + vec2(0., 50. * (down as i32 - up as i32) as f32);
                             if self.playback_pan.y.abs() >= 30. {
-                                *selected = (*selected as i32 + self.playback_pan.y.signum() as i32)
-                                    .clamp(0, rows.len() as i32 - 1)
-                                    as usize;
+                                *selected = motion::wrap_selection(
+                                    *selected,
+                                    self.playback_pan.y.signum() as i32,
+                                    rows.len(),
+                                );
                                 self.playback_pan = Vec2::ZERO;
                             }
                         }

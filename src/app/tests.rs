@@ -682,3 +682,82 @@ fn returning_to_a_library_restores_the_title_and_its_detail_selection() {
     assert_eq!(app.selected.as_ref().unwrap().id, "other");
     assert_eq!(app.detail_index, 0);
 }
+
+#[test]
+fn vertical_menu_navigation_wraps_at_both_ends() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.resume_items = vec![sample(); 3];
+
+    for (page, last) in [
+        (Page::Menu, MENU_SUBMENUS.len() - 1),
+        (Page::ContinueWatching, 2),
+        (Page::Detail, 4),
+    ] {
+        app.page = page;
+        for (key, expected) in [(Key::ArrowUp, last), (Key::ArrowDown, 0)] {
+            let _ = ctx.run(menu_key(key), |ctx| app.controls_input(ctx, 1. / 60.));
+            let index = match page {
+                Page::Menu => app.menu_index,
+                Page::ContinueWatching => app.resume_index,
+                Page::Detail => app.detail_index,
+                _ => unreachable!(),
+            };
+            assert_eq!(index, expected);
+        }
+    }
+}
+
+#[test]
+fn overview_wraps_to_the_actual_last_row_of_a_scrolling_menu() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.page = Page::Overview;
+    app.browsing = true;
+    for (key, expected_offset, expected_row) in [
+        (Key::ArrowUp, 3, 4),
+        (Key::ArrowDown, 0, 0),
+        (Key::ArrowDown, 0, 1),
+        (Key::ArrowDown, 1, 2),
+    ] {
+        let _ = ctx.run(menu_key(key), |ctx| {
+            let mut expected = None;
+            CentralPanel::default().show(ctx, |ui| {
+                ctx.data_mut(|d| {
+                    d.get_temp_mut_or_default::<GestureFocus>(GestureFocus::id())
+                        .enabled = true
+                });
+                let offset = paint::menu_list_window(ui, "episode", 5, 2, app.list_offset);
+                for i in offset..offset + 2 {
+                    let rect =
+                        Rect::from_min_size(pos2(40., 40. * (i - offset) as f32), vec2(200., 30.));
+                    hit(ui, rect, ("episode", i));
+                }
+                expected = Some(ui.id().with(("episode", expected_row)));
+            });
+            app.controls_input(ctx, 1. / 60.);
+            let selected = ctx.data(|d| {
+                d.get_temp::<GestureFocus>(GestureFocus::id())
+                    .unwrap()
+                    .selected
+            });
+            assert_eq!(selected, expected);
+            assert_eq!(app.list_offset, expected_offset);
+        });
+    }
+}
+
+fn menu_key(key: Key) -> RawInput {
+    RawInput {
+        events: [true, false]
+            .map(|pressed| Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            })
+            .into(),
+        ..Default::default()
+    }
+}

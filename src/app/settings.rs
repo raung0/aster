@@ -88,14 +88,15 @@ impl App {
             n + 1
         };
         if self.language_delta.abs() >= 30. {
-            let dir = self.language_delta.signum() as isize;
+            let dir = self.language_delta.signum() as i32;
             self.language_delta = 0.;
-            let max = if self.language_drag {
-                n.saturating_sub(1)
+            let next = if self.language_drag {
+                self.language_index
+                    .saturating_add_signed(dir as isize)
+                    .min(n.saturating_sub(1))
             } else {
-                count.saturating_sub(1)
+                motion::wrap_selection(self.language_index, dir, count)
             };
-            let next = (self.language_index as isize + dir).clamp(0, max as isize) as usize;
             if self.language_drag && next != self.language_index {
                 self.language_priorities[k].swap(self.language_index, next);
                 self.save_languages();
@@ -353,10 +354,8 @@ impl App {
         };
         if step != 0 {
             self.language_delta = 0.;
-            self.controller_selected = self
-                .controller_selected
-                .saturating_add_signed(step as isize)
-                .min(self.controller_urls.len() - 1);
+            self.controller_selected =
+                motion::wrap_selection(self.controller_selected, step, self.controller_urls.len());
         }
         if select {
             self.open_controller_qr(ctx, self.controller_selected);

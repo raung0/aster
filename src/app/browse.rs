@@ -1,4 +1,7 @@
-use super::{paint::label_with_glow_mode, *};
+use super::{
+    paint::{label_with_glow_mode, menu_list_window},
+    *,
+};
 
 struct GridPreview<'a> {
     items: &'a [Item],
@@ -216,7 +219,7 @@ impl App {
         {
             let artwork = desired.map(|texture| ResumeArtwork {
                 texture,
-                row: self.resume_index,
+                row: self.resume_index as f32,
             });
             self.resume_art_previous = std::mem::replace(&mut self.resume_art, artwork);
             self.resume_art_since = self.clock;
@@ -234,7 +237,7 @@ impl App {
         };
         // Each layer keeps its own anchor when focus moves to another row.
         let cover = |art: &ResumeArtwork| {
-            let row_offset = (self.resume_scroll.value - art.row as f32).clamp(-1., 1.);
+            let row_offset = (self.resume_scroll.value - art.row).clamp(-1., 1.);
             r.expand2(r.size() * 0.05).translate(vec2(
                 (-0.009 * slide + 0.025 * (1. - slide)) * r.width(),
                 -0.02 * row_offset * r.height(),
@@ -1074,9 +1077,8 @@ impl App {
         let count = ((bottom - top) / step).floor().max(0.) as usize;
         match self.filter {
             Filter::Search => {
-                self.list_offset = self
-                    .list_offset
-                    .min(self.visible.len().saturating_sub(count.max(1)));
+                self.list_offset =
+                    menu_list_window(ui, "result", self.visible.len(), count, self.list_offset);
                 for (i, &j) in self
                     .visible
                     .iter()
@@ -1124,9 +1126,8 @@ impl App {
                     .collect::<Vec<_>>();
                 genres.sort();
                 genres.dedup();
-                self.list_offset = self
-                    .list_offset
-                    .min(genres.len().saturating_sub(count.max(1)));
+                self.list_offset =
+                    menu_list_window(ui, "genre", genres.len(), count, self.list_offset);
                 for (i, g) in genres
                     .into_iter()
                     .enumerate()
@@ -1156,9 +1157,8 @@ impl App {
                         .cloned()
                         .map(|x| (x.name.clone(), Action::OpenList(x))),
                 );
-                self.list_offset = self
-                    .list_offset
-                    .min(lists.len().saturating_sub(count.max(1)));
+                self.list_offset =
+                    menu_list_window(ui, "list", lists.len(), count, self.list_offset);
                 for (i, (name, act)) in lists
                     .into_iter()
                     .enumerate()
@@ -1530,7 +1530,7 @@ impl App {
                     return a;
                 }
                 let count = (available / step).floor().max(1.) as usize;
-                menu.offset = menu.offset.min(entries.len().saturating_sub(count));
+                menu.offset = menu_list_window(ui, "episode", entries.len(), count, menu.offset);
                 for (i, (name, act)) in entries
                     .into_iter()
                     .enumerate()
@@ -1597,7 +1597,7 @@ impl App {
             }
             let step = 37. * s;
             let count = ((r.bottom() - start - 22. * s) / step).floor().max(1.) as usize;
-            menu.offset = menu.offset.min(entries.len().saturating_sub(count));
+            menu.offset = menu_list_window(ui, "episode", entries.len(), count, menu.offset);
             for (i, (name, act)) in entries
                 .into_iter()
                 .enumerate()

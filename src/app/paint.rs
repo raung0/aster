@@ -296,9 +296,64 @@ pub(super) fn centered(p: &Painter, r: Rect, text: &str, size: f32, color: Color
         color,
     );
 }
+#[derive(Clone, Copy)]
+pub(super) struct MenuListWindow {
+    ui: Id,
+    key: &'static str,
+    pub(super) len: usize,
+    pub(super) offset: usize,
+    pub(super) count: usize,
+}
+impl MenuListWindow {
+    pub(super) fn id(self, row: usize) -> Id {
+        self.ui.with((self.key, row))
+    }
+
+    pub(super) fn hidden_neighbor(self, selected: Id, down: bool) -> Option<usize> {
+        let end = self.offset + self.count;
+        if down && end < self.len && selected == self.id(end - 1) {
+            Some(end)
+        } else if !down && self.offset > 0 && selected == self.id(self.offset) {
+            Some(self.offset - 1)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn reveal(self, row: usize) -> usize {
+        self.offset.clamp((row + 1).saturating_sub(self.count), row)
+    }
+}
+
+pub(super) fn menu_list_window(
+    ui: &Ui,
+    key: &'static str,
+    len: usize,
+    count: usize,
+    offset: usize,
+) -> usize {
+    let offset = offset.min(len.saturating_sub(count.max(1)));
+    if count > 0 && len > count {
+        ui.ctx().data_mut(|d| {
+            let focus = d.get_temp_mut_or_default::<GestureFocus>(GestureFocus::id());
+            if focus.enabled {
+                focus.menu_list = Some(MenuListWindow {
+                    ui: ui.id(),
+                    key,
+                    len,
+                    offset,
+                    count,
+                });
+            }
+        });
+    }
+    offset
+}
+
 #[derive(Clone, Default)]
 pub(super) struct GestureFocus {
     pub(super) targets: Vec<(Id, Rect)>,
+    pub(super) menu_list: Option<MenuListWindow>,
     pub(super) keyboard_point: Option<Pos2>,
     pub(super) selected: Option<Id>,
     pub(super) activate: bool,
