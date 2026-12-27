@@ -767,6 +767,16 @@ impl App {
                                 let offset = rect.center() - origin;
                                 let forward = offset.dot(dir);
                                 let side = (offset - dir * forward).length();
+                                // Filter tabs form a horizontal row above the
+                                // search field. At the final tab, do not let a
+                                // rightward move fall diagonally into that field.
+                                if self.page == Page::Filter
+                                    && dir.x != 0.
+                                    && dir.y == 0.
+                                    && side > 36.
+                                {
+                                    return None;
+                                }
                                 (forward > 1.).then_some((*id, forward + side * 4.))
                             })
                             .min_by(|a, b| a.1.total_cmp(&b.1));
