@@ -32,18 +32,35 @@ impl App {
     /// Resolve gestures in UI priority order, then dispatch ordinary navigation.
     pub(super) fn controls_input(&mut self, ctx: &Context, dt: f32) {
         let mut g = self.gesture.read(ctx, dt);
+        let list = !self.keyboard_state.visible
+            && matches!(
+                self.page,
+                Page::Menu
+                    | Page::ContinueWatching
+                    | Page::Detail
+                    | Page::Overview
+                    | Page::Settings
+                    | Page::Filter
+            )
+            && !g.swipe_active
+            && !g.sheet_active
+            && (g.zoom - 1.).abs() < 0.001;
+        g.pan.y += self.gesture.list_hold(g.pan, list, dt);
         let nav = g.navigation;
         if self.page == Page::Playing {
             g.back = nav.back_once;
         }
 
         // Row actions and modal back handling take priority over page navigation.
-        let two_finger_tap = ctx.input(|i| i.key_pressed(crate::input::TWO_FINGER_TAP_KEY));
+        let context_menu = ctx.input(|i| {
+            i.key_pressed(crate::input::TWO_FINGER_TAP_KEY)
+                || i.pointer.button_pressed(PointerButton::Secondary)
+        });
         let can_open_row_menu = self.page == Page::Overview
             && self.browsing
             && self.overview_row_menu.is_none()
             && self.overview_menu_outgoing.is_none();
-        if can_open_row_menu && (g.menu || two_finger_tap) {
+        if can_open_row_menu && (g.menu || context_menu) {
             #[cfg(target_arch = "wasm32")]
             let secondary_position = ctx.input(|i| {
                 i.pointer
@@ -77,7 +94,12 @@ impl App {
                 return;
             }
         }
-        g.back |= two_finger_tap;
+        if context_menu {
+            if self.page == Page::Overview && self.overview_row_menu.is_some() {
+                self.dismiss_with_gesture(ctx, &g);
+            }
+            return;
+        }
         // A local back consumes the entire physical gesture, including release.
         if self.local_back_latched {
             if !g.swipe_active && !g.active {

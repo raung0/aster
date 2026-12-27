@@ -99,6 +99,52 @@ impl Item {
         .join("  ·  ")
     }
 }
+/// A language and its ISO aliases from the Jellyfin catalog.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct Language {
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub display_name: String,
+    #[serde(rename = "TwoLetterISOLanguageName", deserialize_with = "null_default")]
+    pub two_letter_iso_language_name: String,
+    #[serde(
+        rename = "ThreeLetterISOLanguageName",
+        deserialize_with = "null_default"
+    )]
+    pub three_letter_iso_language_name: String,
+    #[serde(
+        rename = "ThreeLetterISOLanguageNames",
+        deserialize_with = "null_default"
+    )]
+    pub three_letter_iso_language_names: Vec<String>,
+}
+impl Language {
+    pub fn matches(&self, code: &str) -> bool {
+        self.three_letter_iso_language_name
+            .eq_ignore_ascii_case(code)
+            || (!self.two_letter_iso_language_name.is_empty()
+                && self.two_letter_iso_language_name.eq_ignore_ascii_case(code))
+            || self
+                .three_letter_iso_language_names
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(code))
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::Language;
+
+    #[test]
+    fn jellyfin_language_codes_and_aliases() {
+        let language: Language = serde_json::from_str(r#"{"Name":"German","DisplayName":"German","TwoLetterISOLanguageName":"de","ThreeLetterISOLanguageName":"deu","ThreeLetterISOLanguageNames":["deu","ger"]}"#).unwrap();
+        assert_eq!(language.three_letter_iso_language_name, "deu");
+        assert!(language.matches("de") && language.matches("GER"));
+        assert!(!language.matches("eng"));
+    }
+}
 /// Authenticated Jellyfin client configured for a server and user.
 #[derive(Clone)]
 pub struct Jellyfin {
@@ -360,6 +406,10 @@ impl Jellyfin {
     /// Invalidate this client's server session.
     pub async fn logout(&self) -> Result<()> {
         self.post("Sessions/Logout", json!({})).await
+    }
+    /// Fetch the server's language catalog.
+    pub async fn languages(&self) -> Result<Vec<Language>> {
+        self.get("Localization/Cultures", &[]).await
     }
     /// Fetch the libraries visible to the authenticated user.
     pub async fn libraries(&self) -> Result<Vec<Item>> {

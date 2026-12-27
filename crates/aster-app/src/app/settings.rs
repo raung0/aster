@@ -22,14 +22,27 @@ impl App {
     }
 
     pub(super) fn language_choices(&self, sub: bool) -> Vec<String> {
-        let mut codes: Vec<String> = "ara bul ces chi dan deu dut ell eng fin fra heb hin hun ind ita jpn kor nor pol por ron rus spa swe tha tur ukr vie"
-            .split_whitespace()
-            .map(str::to_owned)
+        let mut codes: Vec<String> = self
+            .languages
+            .iter()
+            .filter(|language| !language.three_letter_iso_language_name.is_empty())
+            .filter(|language| {
+                !self.language_priorities[sub as usize]
+                    .iter()
+                    .any(|code| language.matches(code))
+            })
+            .map(|language| language.three_letter_iso_language_name.clone())
             .collect();
-        if sub {
+        codes.sort_by(|a, b| {
+            self.language_label(a)
+                .to_lowercase()
+                .cmp(&self.language_label(b).to_lowercase())
+                .then_with(|| a.cmp(b))
+        });
+        codes.dedup();
+        if sub && !self.language_priorities[1].iter().any(|code| code == "no") {
             codes.insert(0, "no".into());
         }
-        codes.retain(|c| !self.language_priorities[sub as usize].contains(c));
         codes
     }
 
@@ -144,21 +157,22 @@ impl App {
         }
     }
 
-    pub(super) fn language_label(code: &str) -> &str {
-        match code {
-            "no" => "off",
-            "eng" => "English",
-            "jpn" => "Japanese",
-            "ron" => "Romanian",
-            "fra" => "French",
-            "deu" => "German",
-            "spa" => "Spanish",
-            "ita" => "Italian",
-            "kor" => "Korean",
-            "chi" => "Chinese",
-            "rus" => "Russian",
-            _ => code,
+    pub(super) fn language_label<'a>(&'a self, code: &'a str) -> &'a str {
+        if code == "no" {
+            return "off";
         }
+        self.languages
+            .iter()
+            .find(|language| language.matches(code))
+            .map(|language| {
+                if language.display_name.is_empty() {
+                    language.name.as_str()
+                } else {
+                    language.display_name.as_str()
+                }
+            })
+            .filter(|name| !name.is_empty())
+            .unwrap_or(code)
     }
 
     pub(super) fn language_rows(&self, sub: bool) -> Vec<String> {

@@ -213,7 +213,10 @@ impl Controller {
                 }
             }
             match input {
-                Input::Pan { x, y } => raw.events.push(Event::MouseMoved(delta(x, y))),
+                Input::Pan { x, y } => {
+                    gesture.phone_pan();
+                    raw.events.push(Event::MouseMoved(delta(x, y)));
+                }
                 Input::Scroll { x, y, velocity } => {
                     gesture.phone_motion(false, velocity.map(Velocity::points_per_second));
                     raw.events.push(Event::MouseWheel {

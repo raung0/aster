@@ -742,6 +742,39 @@ fn overview_two_finger_tap_opens_and_dismisses_row_actions() {
 }
 
 #[test]
+fn context_click_does_not_navigate_back_or_open_filters() {
+    for page in [
+        Page::Menu,
+        Page::Grid,
+        Page::Detail,
+        Page::Settings,
+        Page::Playing,
+    ] {
+        for secondary in [false, true] {
+            let ctx = Context::default();
+            let mut app = App::new(&ctx);
+            app.page = page;
+            app.keyboard_state.visible = false;
+            let input = if secondary {
+                RawInput {
+                    events: vec![Event::PointerButton {
+                        pos: pos2(20., 20.),
+                        button: PointerButton::Secondary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                }
+            } else {
+                menu_key(crate::input::TWO_FINGER_TAP_KEY)
+            };
+            let _ = ctx.run(input, |ctx| app.controls_input(ctx, 1. / 60.));
+            assert!(app.page == page);
+        }
+    }
+}
+
+#[test]
 fn overview_wraps_to_the_actual_last_row_of_a_scrolling_menu() {
     let ctx = Context::default();
     let mut app = App::new(&ctx);

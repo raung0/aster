@@ -280,6 +280,11 @@ pub struct Adapter {
     wheel_axis: Option<bool>,
     swipe_latched: bool,
     swipe_velocity: f32,
+    list_hold_direction: f32,
+    list_hold_idle: f32,
+    list_hold_elapsed: f32,
+    #[cfg(not(target_arch = "wasm32"))]
+    phone_pan_active: bool,
     #[cfg(not(target_arch = "wasm32"))]
     phone_phase: Option<PhonePhase>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -295,6 +300,11 @@ impl Default for Adapter {
             wheel_axis: None,
             swipe_latched: false,
             swipe_velocity: 0.,
+            list_hold_direction: 0.,
+            list_hold_idle: 0.,
+            list_hold_elapsed: 0.,
+            #[cfg(not(target_arch = "wasm32"))]
+            phone_pan_active: false,
             #[cfg(not(target_arch = "wasm32"))]
             phone_phase: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -303,6 +313,10 @@ impl Default for Adapter {
     }
 }
 impl Adapter {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn phone_pan(&mut self) {
+        self.phone_pan_active = true;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     /// Supply the current phase and optional release velocity from the phone pad.
     pub fn phone_motion(&mut self, pinch: bool, velocity: Option<Vec2>) {
@@ -335,7 +349,45 @@ impl Adapter {
     #[cfg(not(target_arch = "wasm32"))]
     /// Supply the pointer velocity recorded when the phone pad was released.
     pub fn phone_release(&mut self, velocity: Vec2) {
+        self.phone_pan_active = false;
         self.phone_release = Some(velocity);
+    }
+
+    /// Continue a vertical list gesture while the same finger remains down.
+    pub fn list_hold(&mut self, pan: Vec2, enabled: bool, dt: f32) -> f32 {
+        #[cfg(target_os = "macos")]
+        let native_down = native::finger_down();
+        #[cfg(not(target_os = "macos"))]
+        let native_down = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        let held = native_down || self.phone_pan_active;
+        #[cfg(target_arch = "wasm32")]
+        let held = native_down;
+        if !enabled || !held {
+            self.list_hold_direction = 0.;
+            self.list_hold_idle = 0.;
+            self.list_hold_elapsed = 0.;
+            return 0.;
+        }
+        if pan.length_sq() > 0.01 {
+            if pan.y.abs() > pan.x.abs() {
+                if self.list_hold_direction != pan.y.signum() {
+                    self.list_hold_elapsed = 0.;
+                }
+                self.list_hold_direction = pan.y.signum();
+            } else {
+                self.list_hold_direction = 0.;
+                self.list_hold_elapsed = 0.;
+            }
+            self.list_hold_idle = 0.;
+            return 0.;
+        }
+        self.list_hold_idle += dt;
+        if self.list_hold_direction == 0. || self.list_hold_idle < 0.3 {
+            return 0.;
+        }
+        self.list_hold_elapsed += dt;
+        self.list_hold_direction * (90. + 450. * self.list_hold_elapsed.min(2.)) * dt
     }
 
     /// Whether animation or gesture fallback state still needs frame updates.
@@ -343,7 +395,7 @@ impl Adapter {
         let native =
             self.moving || self.wheel_active || self.wheel_axis.is_some() || self.swipe_latched;
         #[cfg(not(target_arch = "wasm32"))]
-        return native || self.phone_phase.is_some();
+        return native || self.phone_phase.is_some() || self.list_hold_direction != 0.;
         #[cfg(target_arch = "wasm32")]
         native
     }
@@ -400,7 +452,7 @@ impl Adapter {
             let zoom = i.zoom_delta();
             (
                 zoom,
-                i.pointer.button_pressed(egui::PointerButton::Secondary) || tab,
+                tab,
                 {
                     let mut raw = None;
                     for event in &i.events {
@@ -580,6 +632,24 @@ impl Adapter {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod list_hold_tests {
+    use super::*;
+
+    #[test]
+    fn held_list_motion_accelerates_and_stops_on_release() {
+        let mut adapter = Adapter::default();
+        adapter.phone_pan();
+        assert_eq!(adapter.list_hold(Vec2::new(0., 40.), true, 0.016), 0.);
+        assert_eq!(adapter.list_hold(Vec2::ZERO, true, 0.2), 0.);
+        let early = adapter.list_hold(Vec2::ZERO, true, 0.1);
+        let later = adapter.list_hold(Vec2::ZERO, true, 0.1);
+        assert!(later > early && early > 0.);
+        adapter.phone_release(Vec2::ZERO);
+        assert_eq!(adapter.list_hold(Vec2::ZERO, true, 0.1), 0.);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 /// Synthetic phase state used for gestures received from the phone controller.
 struct PhonePhase {
@@ -609,7 +679,18 @@ mod native {
     type Obj = *mut c_void;
     type SendEvent = unsafe extern "C" fn(Obj, Obj, Obj);
     static TOUCH_END: OnceLock<SendEvent> = OnceLock::new();
+    static TOUCH_BEGIN: OnceLock<SendEvent> = OnceLock::new();
     static FINGER_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static FINGER_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    unsafe extern "C" fn touch_begin(view: Obj, cmd: Obj, event: Obj) {
+        FINGER_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(original) = TOUCH_BEGIN.get() {
+            original(view, cmd, event);
+        }
+    }
+    pub fn finger_down() -> bool {
+        FINGER_DOWN.load(std::sync::atomic::Ordering::Relaxed)
+    }
     unsafe extern "C" fn touch_end(view: Obj, cmd: Obj, event: Obj) {
         let send: unsafe extern "C" fn(Obj, Obj, usize, Obj) -> Obj =
             std::mem::transmute(objc_msgSend as *const ());
@@ -617,6 +698,7 @@ mod native {
         let remaining = send(event, selector(b"touchesMatchingPhase:inView:\0"), 7, view);
         if !remaining.is_null() && number(remaining, b"count\0") == 0 {
             FINGER_UP.store(true, std::sync::atomic::Ordering::Relaxed);
+            FINGER_DOWN.store(false, std::sync::atomic::Ordering::Relaxed);
         }
         if let Some(original) = TOUCH_END.get() {
             original(view, cmd, event);
@@ -634,6 +716,20 @@ mod native {
             let view = send(window, selector(b"contentView\0"));
             if !view.is_null() {
                 let cls = object_getClass(view);
+                let begin_sel = selector(b"touchesBeganWithEvent:\0");
+                let begin_method = class_getInstanceMethod(cls, begin_sel);
+                if !begin_method.is_null()
+                    && TOUCH_BEGIN
+                        .set(method_getImplementation(begin_method))
+                        .is_ok()
+                {
+                    class_replaceMethod(
+                        cls,
+                        begin_sel,
+                        touch_begin,
+                        method_getTypeEncoding(begin_method),
+                    );
+                }
                 let sel = selector(b"touchesEndedWithEvent:\0");
                 let method = class_getInstanceMethod(cls, sel);
                 if !method.is_null() && TOUCH_END.set(method_getImplementation(method)).is_ok() {

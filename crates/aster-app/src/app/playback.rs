@@ -486,7 +486,20 @@ impl App {
                 }
             }
             for language in &self.language_priorities[subtitles as usize] {
-                if p.restore_language(subtitles, language) {
+                let matched = p.restore_language(subtitles, language)
+                    || self
+                        .languages
+                        .iter()
+                        .find(|entry| entry.matches(language))
+                        .is_some_and(|entry| {
+                            std::iter::once(&entry.three_letter_iso_language_name)
+                                .chain(std::iter::once(&entry.two_letter_iso_language_name))
+                                .chain(entry.three_letter_iso_language_names.iter())
+                                .any(|alias| {
+                                    !alias.is_empty() && p.restore_language(subtitles, alias)
+                                })
+                        });
+                if matched {
                     break;
                 }
             }

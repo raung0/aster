@@ -300,6 +300,7 @@ pub(crate) struct App {
     language_drag: bool,
     language_delta: f32,
     language_priorities: [Vec<String>; 2],
+    languages: Vec<jellyfin::Language>,
     page_forward: bool,
 
     // Player controls and current playback session.
@@ -499,6 +500,7 @@ impl App {
             language_drag: false,
             language_delta: 0.,
             language_priorities: platform::load("language-priorities.json").unwrap_or_default(),
+            languages: Vec::new(),
             page_forward: true,
             playback_pan: Vec2::ZERO,
             playback_axis: None,

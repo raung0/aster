@@ -9,6 +9,7 @@ pub(super) enum Reply {
     #[cfg(target_arch = "wasm32")]
     ConfiguredServer(Option<String>),
     Login(JResult<(Jellyfin, Vec<Item>)>),
+    Languages(u64, JResult<Vec<jellyfin::Language>>),
     Items(u64, JResult<Vec<Item>>),
     WarmLibrary(u64, String, JResult<Vec<Item>>),
     Episodes(String, JResult<Vec<Item>>),
@@ -126,6 +127,10 @@ impl App {
                             self.libraries = l;
                             self.menu_index = 0;
                             let generation = self.image_generation;
+                            let language_api = a.clone();
+                            self.job(ctx, async move {
+                                Reply::Languages(generation, language_api.languages().await)
+                            });
                             self.job(ctx, async move {
                                 Reply::Playlists(generation, a.collection(None, "Playlist").await)
                             });
@@ -139,6 +144,14 @@ impl App {
                             }
                         }
                         Err(e) => self.notify(e),
+                    }
+                }
+                Reply::Languages(generation, result) => {
+                    if generation == self.image_generation && self.session.is_some() {
+                        match result {
+                            Ok(languages) => self.languages = languages,
+                            Err(e) => self.notify(format!("Could not load languages: {e}")),
+                        }
                     }
                 }
                 Reply::ResumeItems(generation, result) if generation == self.image_generation => {
@@ -259,6 +272,7 @@ impl App {
         self.filter_cards.clear();
         self.filter_from_cards.clear();
         self.libraries.clear();
+        self.languages.clear();
         self.resume.items.clear();
         self.resume.index = 0;
         self.resume.scroll.set(0.);

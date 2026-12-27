@@ -570,7 +570,7 @@ impl eframe::App for App {
                         let parent_rows = self.language_exit_rows.clone();
                         let parent_width = parent_rows
                             .iter()
-                            .map(|x| width(Self::language_label(x)))
+                            .map(|x| width(self.language_label(x)))
                             .fold(0.0_f32, f32::max);
                         let shift = l * (menu_width + gap) + c * (settings_width + gap);
                         let q = self.quit_slide.value.clamp(0., 1.);
@@ -652,7 +652,7 @@ impl eframe::App for App {
                                         &p.with_clip_rect(r),
                                         lp,
                                         s,
-                                        parent_rows.iter().map(|code| Self::language_label(code)),
+                                        parent_rows.iter().map(|code| self.language_label(code)),
                                         scroll,
                                         index,
                                         self.language_menu.is_some() && !child,
@@ -705,7 +705,7 @@ impl eframe::App for App {
                                         s,
                                         self.language_child_exit_rows
                                             .iter()
-                                            .map(|code| Self::language_label(code)),
+                                            .map(|code| self.language_label(code)),
                                         scroll,
                                         index,
                                         child,
