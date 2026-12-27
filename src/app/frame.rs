@@ -581,8 +581,15 @@ impl eframe::App for App {
                                 } else {
                                     self.language_parent_scroll.value
                                 };
+                                let parent_exiting = self.settings_back_swipe.is_some() && !child
+                                    || !submenu_open && self.settings_forward_swipe.is_none();
                                 let lp = Rect::from_min_size(
-                                    pos2(lx, r.top() + (1. - l) * r.height()),
+                                    pos2(
+                                        lx,
+                                        r.top()
+                                            + if parent_exiting { l - 1. } else { 1. - l }
+                                                * r.height(),
+                                    ),
                                     vec2(parent_width, r.height()),
                                 );
                                 match self.settings_column_kind {
@@ -625,8 +632,15 @@ impl eframe::App for App {
                                     } else {
                                         self.language_child_exit_scroll
                                     };
+                                    let child_exiting = self.settings_back_swipe.is_some() && child
+                                        || !child && self.settings_forward_swipe.is_none();
                                     let cp = Rect::from_min_size(
-                                        pos2(cx, r.top() + (1. - c) * r.height()),
+                                        pos2(
+                                            cx,
+                                            r.top()
+                                                + if child_exiting { c - 1. } else { 1. - c }
+                                                    * r.height(),
+                                        ),
                                         vec2((r.right() - cx).max(1.), r.height()),
                                     );
                                     // Move the entire scroll viewport, not an unbounded list of labels.

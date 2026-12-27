@@ -411,30 +411,35 @@ impl Jellyfin {
         Ok(result)
     }
     pub async fn seasons(&self, series: &str) -> Result<Vec<Item>> {
-        Ok(self
-            .get::<Items>(
-                &format!("Shows/{series}/Seasons"),
-                &[
-                    ("UserId", &self.user),
-                    ("Fields", FIELDS),
-                    ("EnableUserData", "true"),
-                ],
-            )
-            .await?
-            .items)
+        self.show_items(&format!("Shows/{series}/Seasons")).await
     }
     pub async fn episodes(&self, series: &str) -> Result<Vec<Item>> {
-        Ok(self
-            .get::<Items>(
-                &format!("Shows/{series}/Episodes"),
-                &[
-                    ("UserId", &self.user),
-                    ("Fields", FIELDS),
-                    ("EnableUserData", "true"),
-                ],
-            )
-            .await?
-            .items)
+        self.show_items(&format!("Shows/{series}/Episodes")).await
+    }
+    async fn show_items(&self, path: &str) -> Result<Vec<Item>> {
+        let mut result = Vec::new();
+        loop {
+            let start = result.len().to_string();
+            let page = self
+                .get::<Items>(
+                    path,
+                    &[
+                        ("UserId", &self.user),
+                        ("Fields", FIELDS),
+                        ("EnableUserData", "true"),
+                        ("StartIndex", &start),
+                        ("Limit", "200"),
+                    ],
+                )
+                .await?;
+            let len = page.items.len();
+            result.extend(page.items);
+            if len < 200 || (page.total_record_count > 0 && result.len() >= page.total_record_count)
+            {
+                break;
+            }
+        }
+        Ok(result)
     }
     pub async fn trailers(&self, id: &str) -> Result<Vec<Item>> {
         self.get(

@@ -747,6 +747,9 @@ impl App {
             } else if generic {
                 f.keyboard_point = None;
                 let mut delta = g.pan;
+                if self.page == Page::Overview && self.browsing {
+                    delta.y -= g.sheet_delta;
+                }
                 if left {
                     delta.x -= 50.;
                 }
@@ -774,8 +777,7 @@ impl App {
                         f.targets.iter().find(|(id, _)| Some(*id) == f.selected)
                     {
                         let origin = origin.center();
-                        let menu_vertical = (up || down)
-                            && dir.y != 0.
+                        let menu_vertical = dir.y != 0.
                             && matches!(self.page, Page::Settings | Page::Filter | Page::Overview);
                         let list = f.menu_list.filter(|_| menu_vertical);
                         let hidden =
@@ -795,6 +797,14 @@ impl App {
                             self.list_offset = list.reveal(row);
                             f.selected = Some(list.id(row));
                         } else if let Some((id, _)) = next {
+                            if let Some(list) = list {
+                                if let Some(row) = (list.offset
+                                    ..(list.offset + list.count).min(list.len))
+                                    .find(|&row| list.id(row) == id)
+                                {
+                                    self.list_offset = list.reveal(row);
+                                }
+                            }
                             f.selected = Some(id);
                         } else if menu_vertical {
                             let edge = f

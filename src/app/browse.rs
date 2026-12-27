@@ -9,6 +9,38 @@ struct GridPreview<'a> {
     loading: bool,
 }
 
+fn list_fade(
+    p: &Painter,
+    top: f32,
+    bottom: f32,
+    fade: f32,
+    upper: bool,
+    lower: bool,
+    mut draw: impl FnMut(&Painter, f32),
+) {
+    let fade = fade.min((bottom - top).max(0.) * 0.5);
+    let clip = p.clip_rect();
+    let center_top = top + if upper { fade } else { 0. };
+    let center_bottom = bottom - if lower { fade } else { 0. };
+    let strip = |y0: f32, y1: f32| {
+        p.with_clip_rect(clip.intersect(Rect::from_min_max(
+            pos2(clip.left(), y0),
+            pos2(clip.right(), y1),
+        )))
+    };
+    draw(&strip(center_top, center_bottom), 1.);
+    for i in 0..12 {
+        let a = i as f32 / 12.;
+        let b = (i + 1) as f32 / 12.;
+        if upper {
+            draw(&strip(top + fade * a, top + fade * b), (a + b) * 0.5);
+        }
+        if lower {
+            draw(&strip(bottom - fade * b, bottom - fade * a), (a + b) * 0.5);
+        }
+    }
+}
+
 fn marquee_offset(ctx: &Context, clock: f32, started: f32, overflow: f32, s: f32) -> f32 {
     let travel = overflow / (65. * s).max(1.);
     let pause = 1.4;
@@ -1508,6 +1540,7 @@ impl App {
                     .episodes
                     .iter()
                     .filter_map(|e| e.parent_index_number)
+                    .chain(self.seasons.iter().filter_map(|season| season.index_number))
                     .collect::<Vec<_>>();
                 seasons.sort();
                 seasons.dedup();
@@ -1531,6 +1564,12 @@ impl App {
                 }
                 let count = (available / step).floor().max(1.) as usize;
                 menu.offset = menu_list_window(ui, "episode", entries.len(), count, menu.offset);
+                let len = entries.len();
+                let visual_offset = ui.ctx().animate_value_with_time(
+                    ui.id().with("season-list-scroll"),
+                    menu.offset as f32,
+                    0.18,
+                );
                 for (i, (name, act)) in entries
                     .into_iter()
                     .enumerate()
@@ -1538,7 +1577,7 @@ impl App {
                     .take(count)
                 {
                     let rr = Rect::from_min_size(
-                        pos2(x, start + (i - menu.offset) as f32 * step),
+                        pos2(x, start + (i as f32 - visual_offset) * step),
                         vec2(w, step),
                     );
                     let response = hit(ui, rr, ("episode", i));
@@ -1559,23 +1598,37 @@ impl App {
                     let art = season_item
                         .as_ref()
                         .and_then(|season| self.image(season, "Primary"));
-                    if let Some(texture) = art.or_else(|| self.image(item, "Primary")) {
-                        tex_fit(p, cover, &texture, t);
-                    } else {
-                        p.rect_filled(cover, 0., white(t * 0.06));
-                    }
+                    let art = art.or_else(|| self.image(item, "Primary"));
                     let text_x = cover.right() + 16. * s;
-                    let clipped = p.with_clip_rect(Rect::from_min_max(
-                        pos2(text_x - 8. * s, rr.top()),
-                        rr.right_bottom(),
-                    ));
-                    label(
-                        &clipped,
-                        pos2(text_x, rr.center().y),
-                        &name,
-                        23. * s,
-                        t * if response.hovered() { 1. } else { 0.78 },
-                        response.hovered(),
+                    list_fade(
+                        p,
+                        start,
+                        start + count as f32 * step,
+                        54. * s,
+                        visual_offset > 0.001,
+                        visual_offset < len.saturating_sub(count) as f32 - 0.001,
+                        |p, opacity| {
+                            if let Some(texture) = &art {
+                                tex_fit(p, cover, texture, t * opacity);
+                            } else {
+                                p.rect_filled(cover, 0., white(t * opacity * 0.06));
+                            }
+                            let clipped = p.with_clip_rect(
+                                Rect::from_min_max(
+                                    pos2(text_x - 8. * s, rr.top()),
+                                    rr.right_bottom(),
+                                )
+                                .intersect(p.clip_rect()),
+                            );
+                            label(
+                                &clipped,
+                                pos2(text_x, rr.center().y),
+                                &name,
+                                23. * s,
+                                t * opacity * if response.hovered() { 1. } else { 0.78 },
+                                response.hovered(),
+                            );
+                        },
                     );
                     if response.clicked() {
                         a = act;
@@ -1598,6 +1651,12 @@ impl App {
             let step = 37. * s;
             let count = ((r.bottom() - start - 22. * s) / step).floor().max(1.) as usize;
             menu.offset = menu_list_window(ui, "episode", entries.len(), count, menu.offset);
+            let len = entries.len();
+            let visual_offset = ui.ctx().animate_value_with_time(
+                ui.id().with(("episode-list-scroll", menu.season)),
+                menu.offset as f32,
+                0.18,
+            );
             for (i, (name, act)) in entries
                 .into_iter()
                 .enumerate()
@@ -1605,10 +1664,29 @@ impl App {
                 .take(count)
             {
                 let rr = Rect::from_min_size(
-                    pos2(x, start + (i - menu.offset) as f32 * step),
+                    pos2(x, start + (i as f32 - visual_offset) * step),
                     vec2(w, step),
                 );
-                if row(ui, p, rr, &name, 23. * s, false, ("episode", i), t) {
+                let response = hit(ui, rr, ("episode", i));
+                list_fade(
+                    p,
+                    start,
+                    start + count as f32 * step,
+                    37. * s,
+                    visual_offset > 0.001,
+                    visual_offset < len.saturating_sub(count) as f32 - 0.001,
+                    |p, opacity| {
+                        label(
+                            p,
+                            rr.left_center(),
+                            &name,
+                            23. * s,
+                            t * opacity * if response.hovered() { 1. } else { 0.78 },
+                            response.hovered(),
+                        );
+                    },
+                );
+                if response.clicked() {
                     a = act;
                 }
             }

@@ -321,7 +321,13 @@ impl MenuListWindow {
     }
 
     pub(super) fn reveal(self, row: usize) -> usize {
-        self.offset.clamp((row + 1).saturating_sub(self.count), row)
+        let margin = usize::from(self.key == "episode" && self.count >= 3);
+        self.offset
+            .clamp(
+                (row + 1 + margin).saturating_sub(self.count),
+                row.saturating_sub(margin),
+            )
+            .min(self.len.saturating_sub(self.count))
     }
 }
 
