@@ -95,7 +95,11 @@ impl App {
                     .saturating_add_signed(dir as isize)
                     .min(n.saturating_sub(1))
             } else {
-                motion::wrap_selection(self.language_index, dir, count)
+                if up || down {
+                    motion::wrap_selection(self.language_index, dir, count)
+                } else {
+                    (self.language_index as i32 + dir).clamp(0, count as i32 - 1) as usize
+                }
             };
             if self.language_drag && next != self.language_index {
                 self.language_priorities[k].swap(self.language_index, next);

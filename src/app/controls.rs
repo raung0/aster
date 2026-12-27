@@ -774,7 +774,8 @@ impl App {
                         f.targets.iter().find(|(id, _)| Some(*id) == f.selected)
                     {
                         let origin = origin.center();
-                        let menu_vertical = dir.y != 0.
+                        let menu_vertical = (up || down)
+                            && dir.y != 0.
                             && matches!(self.page, Page::Settings | Page::Filter | Page::Overview);
                         let list = f.menu_list.filter(|_| menu_vertical);
                         let hidden =
@@ -913,17 +914,23 @@ impl App {
                     0
                 };
                 if self.page == Page::Menu {
-                    self.menu_index = motion::wrap_selection(
-                        self.menu_index,
-                        step,
-                        self.libraries.len() + MENU_SUBMENUS.len(),
-                    );
+                    let count = self.libraries.len() + MENU_SUBMENUS.len();
+                    self.menu_index = if up || down {
+                        motion::wrap_selection(self.menu_index, step, count)
+                    } else {
+                        (self.menu_index as i32 + step).clamp(0, count as i32 - 1) as usize
+                    };
                     if enter {
                         self.action(ctx, Action::Menu(self.menu_index));
                     }
                 } else if self.page == Page::ContinueWatching {
-                    let next =
-                        motion::wrap_selection(self.resume_index, step, self.resume_items.len());
+                    let next = if up || down {
+                        motion::wrap_selection(self.resume_index, step, self.resume_items.len())
+                    } else {
+                        (self.resume_index as i32 + step)
+                            .clamp(0, self.resume_items.len().saturating_sub(1) as i32)
+                            as usize
+                    };
                     if self.resume_index.abs_diff(next) > 1 {
                         let shift = next as f32 - self.resume_scroll.value;
                         for art in self
@@ -945,7 +952,11 @@ impl App {
                     }
                 } else {
                     if step != 0 {
-                        self.detail_index = motion::wrap_selection(self.detail_index, step, 5);
+                        self.detail_index = if up || down {
+                            motion::wrap_selection(self.detail_index, step, 5)
+                        } else {
+                            (self.detail_index as i32 + step).clamp(0, 4) as usize
+                        };
                         if let Some(item) = &self.selected {
                             self.detail_selections
                                 .insert(item.id.clone(), self.detail_index);
