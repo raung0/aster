@@ -358,8 +358,13 @@ impl App {
         };
         if step != 0 {
             self.language_delta = 0.;
-            self.controller_selected =
-                motion::wrap_selection(self.controller_selected, step, self.controller_urls.len());
+            self.controller_selected = if up || down {
+                motion::wrap_selection(self.controller_selected, step, self.controller_urls.len())
+            } else {
+                (self.controller_selected as i32 + step)
+                    .clamp(0, self.controller_urls.len().saturating_sub(1) as i32)
+                    as usize
+            };
         }
         if select {
             self.open_controller_qr(ctx, self.controller_selected);

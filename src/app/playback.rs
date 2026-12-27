@@ -398,6 +398,11 @@ pub(super) fn preload_player_icons(ctx: &Context) {
         "volume-medium",
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>"#,
     );
+    load(
+        ctx,
+        "check",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#,
+    );
     // Lucide square and square-check (ISC), embedded to avoid extra downloads.
     load(
         ctx,
@@ -424,7 +429,7 @@ fn draw_player_icon(p: &Painter, center: Pos2, size: f32, name: &str, color: Col
         );
     }
 }
-fn lucide_player_icon(p: &Painter, center: Pos2, size: f32, name: &str, color: Color32) {
+pub(super) fn lucide_player_icon(p: &Painter, center: Pos2, size: f32, name: &str, color: Color32) {
     draw_player_icon(p, center, size, name, color, false);
 }
 

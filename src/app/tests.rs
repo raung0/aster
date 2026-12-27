@@ -747,6 +747,81 @@ fn overview_wraps_to_the_actual_last_row_of_a_scrolling_menu() {
     }
 }
 
+#[test]
+fn overview_scroll_gestures_stop_at_list_ends() {
+    for (offset, row, delta) in [(0, 0, 50.), (3, 4, -50.)] {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.page = Page::Overview;
+        app.browsing = true;
+        app.list_offset = offset;
+        let input = RawInput {
+            events: vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0., delta),
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            let mut selected = None;
+            CentralPanel::default().show(ctx, |ui| {
+                let id = ui.id().with(("episode", row));
+                selected = Some(id);
+                ctx.data_mut(|d| {
+                    let focus = d.get_temp_mut_or_default::<GestureFocus>(GestureFocus::id());
+                    focus.enabled = true;
+                    focus.selected = Some(id);
+                });
+                let offset = paint::menu_list_window(ui, "episode", 5, 2, app.list_offset);
+                for i in offset..offset + 2 {
+                    let rect =
+                        Rect::from_min_size(pos2(40., 40. * (i - offset) as f32), vec2(200., 30.));
+                    hit(ui, rect, ("episode", i));
+                }
+            });
+            app.controls_input(ctx, 1. / 60.);
+            assert_eq!(
+                ctx.data(|d| d
+                    .get_temp::<GestureFocus>(GestureFocus::id())
+                    .unwrap()
+                    .selected),
+                selected
+            );
+            assert_eq!(app.list_offset, offset);
+        });
+    }
+}
+
+#[test]
+fn quit_menu_scroll_stops_at_edges_and_keyboard_wraps() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.page = Page::Menu;
+    app.quit_open = true;
+    for (index, delta) in [(0, 50.), (1, -50.)] {
+        app.quit_index = index;
+        let input = RawInput {
+            events: vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0., delta),
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.controls_input(ctx, 1. / 60.));
+        assert_eq!(app.quit_index, index);
+    }
+    let _ = ctx.run(menu_key(Key::ArrowDown), |ctx| {
+        app.controls_input(ctx, 1. / 60.)
+    });
+    assert_eq!(app.quit_index, 0);
+    let _ = ctx.run(menu_key(Key::ArrowUp), |ctx| {
+        app.controls_input(ctx, 1. / 60.)
+    });
+    assert_eq!(app.quit_index, 1);
+}
+
 fn menu_key(key: Key) -> RawInput {
     RawInput {
         events: [true, false]

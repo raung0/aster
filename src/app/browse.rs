@@ -1,7 +1,21 @@
 use super::{
     paint::{label_with_glow_mode, menu_list_window},
+    playback::lucide_player_icon,
     *,
 };
+
+fn watched_check(p: &Painter, center: Pos2, size: f32, alpha: f32) {
+    lucide_player_icon(p, center, size, "check", white(alpha));
+}
+
+fn poster_watched_check(p: &Painter, rect: Rect, item: &Item, alpha: f32) {
+    if item.user_data.played {
+        let size = rect.width() * 0.18;
+        let center = rect.right_top() + vec2(-size * 0.7, size * 0.7);
+        p.circle_filled(center, size * 0.58, black(alpha * 0.65));
+        watched_check(p, center, size, alpha);
+    }
+}
 
 struct GridPreview<'a> {
     items: &'a [Item],
@@ -714,6 +728,12 @@ impl App {
                 texture.as_ref(),
                 (0.65 + 0.35 * lift) * (1. - detail * 0.35) * opacity,
             );
+            poster_watched_check(
+                p,
+                rr,
+                &item,
+                (0.65 + 0.35 * lift) * (1. - detail * 0.35) * opacity,
+            );
             if preview.is_none() {
                 rendered.push((item, rr, opacity));
             }
@@ -721,6 +741,7 @@ impl App {
         for (item, rect, alpha) in previous {
             let alpha = alpha * (1. - blend);
             self.poster(p, rect, &item, alpha * 0.65);
+            poster_watched_check(p, rect, &item, alpha * 0.65);
             rendered.push((item, rect, alpha));
         }
         if preview.is_none() {
@@ -1595,6 +1616,21 @@ impl App {
                             .cloned(),
                         _ => None,
                     };
+                    let watched = season_item.as_ref().map_or_else(
+                        || {
+                            if let Action::Season(Some(n)) = &act {
+                                let mut episodes = self
+                                    .episodes
+                                    .iter()
+                                    .filter(|e| e.parent_index_number == Some(*n))
+                                    .peekable();
+                                episodes.peek().is_some() && episodes.all(|e| e.user_data.played)
+                            } else {
+                                false
+                            }
+                        },
+                        |season| season.user_data.played,
+                    );
                     let art = season_item
                         .as_ref()
                         .and_then(|season| self.image(season, "Primary"));
@@ -1628,6 +1664,22 @@ impl App {
                                 t * opacity * if response.hovered() { 1. } else { 0.78 },
                                 response.hovered(),
                             );
+                            if watched {
+                                let width = p
+                                    .layout_no_wrap(
+                                        name.clone(),
+                                        FontId::proportional(23. * s),
+                                        Color32::WHITE,
+                                    )
+                                    .size()
+                                    .x;
+                                watched_check(
+                                    &clipped,
+                                    pos2(text_x + width + 15. * s, rr.center().y),
+                                    22. * s,
+                                    t * opacity,
+                                );
+                            }
                         },
                     );
                     if response.clicked() {
@@ -1668,6 +1720,7 @@ impl App {
                     vec2(w, step),
                 );
                 let response = hit(ui, rr, ("episode", i));
+                let watched = matches!(&act, Action::Play(episode, _) if episode.user_data.played);
                 list_fade(
                     p,
                     start,
@@ -1676,14 +1729,34 @@ impl App {
                     visual_offset > 0.001,
                     visual_offset < len.saturating_sub(count) as f32 - 0.001,
                     |p, opacity| {
+                        let text_painter = p.with_clip_rect(
+                            p.clip_rect()
+                                .intersect(Rect::from_min_max(rr.min, rr.right_bottom())),
+                        );
                         label(
-                            p,
+                            &text_painter,
                             rr.left_center(),
                             &name,
                             23. * s,
                             t * opacity * if response.hovered() { 1. } else { 0.78 },
                             response.hovered(),
                         );
+                        if watched {
+                            let width = p
+                                .layout_no_wrap(
+                                    name.clone(),
+                                    FontId::proportional(23. * s),
+                                    Color32::WHITE,
+                                )
+                                .size()
+                                .x;
+                            watched_check(
+                                &text_painter,
+                                pos2(rr.left() + width + 15. * s, rr.center().y),
+                                22. * s,
+                                t * opacity,
+                            );
+                        }
                     },
                 );
                 if response.clicked() {

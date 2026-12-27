@@ -108,9 +108,14 @@ impl App {
                     i.key_pressed(Key::Enter) || i.pointer.button_pressed(PointerButton::Primary),
                 )
             });
-            self.scroll_acc += g.pan.y;
-            if up || down || self.scroll_acc.abs() > 35. {
-                self.quit_index = motion::wrap_selection(self.quit_index, 1, 2);
+            self.scroll_acc += g.pan.y - g.sheet_delta;
+            let keyboard_step = i32::from(down) - i32::from(up);
+            if keyboard_step != 0 || self.scroll_acc.abs() > 35. {
+                self.quit_index = if keyboard_step != 0 {
+                    motion::wrap_selection(self.quit_index, keyboard_step, 2)
+                } else {
+                    (self.quit_index as i32 + self.scroll_acc.signum() as i32).clamp(0, 1) as usize
+                };
                 self.scroll_acc = 0.;
             }
             if enter {
@@ -806,7 +811,7 @@ impl App {
                                 }
                             }
                             f.selected = Some(id);
-                        } else if menu_vertical {
+                        } else if menu_vertical && (up || down) {
                             let edge = f
                                 .targets
                                 .iter()
@@ -1004,11 +1009,14 @@ impl App {
                             self.playback_pan +=
                                 g.pan + vec2(0., 50. * (down as i32 - up as i32) as f32);
                             if self.playback_pan.y.abs() >= 30. {
-                                *selected = motion::wrap_selection(
-                                    *selected,
-                                    self.playback_pan.y.signum() as i32,
-                                    rows.len(),
-                                );
+                                let step = self.playback_pan.y.signum() as i32;
+                                *selected = if up || down {
+                                    motion::wrap_selection(*selected, step, rows.len())
+                                } else {
+                                    (*selected as i32 + step)
+                                        .clamp(0, rows.len().saturating_sub(1) as i32)
+                                        as usize
+                                };
                                 self.playback_pan = Vec2::ZERO;
                             }
                         }
