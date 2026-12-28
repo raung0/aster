@@ -53,7 +53,7 @@ impl App {
         let mut a = Action::None;
         let masked_password = "•".repeat(self.password.chars().count());
         let fields = [
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "webos"))]
             (Field::Server, "server", self.server.as_str()),
             (Field::Username, "username", self.username.as_str()),
             (Field::Password, "password", masked_password.as_str()),

@@ -5,6 +5,9 @@ edition = "2021"
 rust-version = "1.88"
 description = "Trackpad-first native fullscreen Jellyfin client"
 
+[features]
+webos = []
+
 [dependencies]
 aster-core = { path = "../aster-core" }
 web-time = "1"

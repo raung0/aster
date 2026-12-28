@@ -93,7 +93,7 @@ enum Filter {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "webos"))]
     Server,
     Username,
     Password,
@@ -392,9 +392,9 @@ impl App {
             filter_from: Page::Grid,
             #[cfg(target_arch = "wasm32")]
             pointer_lock: None,
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", not(feature = "webos")))]
             server: String::new(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "webos"))]
             server: "http://".into(),
             username: String::new(),
             password: String::new(),

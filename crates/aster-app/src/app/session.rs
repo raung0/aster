@@ -6,7 +6,7 @@ pub(super) type JResult<T> = Result<T, String>;
 
 /// Results returned from asynchronous network, artwork, and player requests.
 pub(super) enum Reply {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "webos")))]
     ConfiguredServer(Option<String>),
     Login(JResult<(Jellyfin, Vec<Item>)>),
     Languages(u64, JResult<Vec<jellyfin::Language>>),
@@ -62,12 +62,21 @@ impl App {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "webos")))]
     pub(crate) fn restore_session(&mut self, ctx: &Context) {
         self.busy = true;
         self.job(ctx, async {
             Reply::ConfiguredServer(platform::configured_server().await)
         });
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "webos"))]
+    pub(crate) fn restore_session(&mut self, ctx: &Context) {
+        if let Some(saved) = jellyfin::SavedSession::load() {
+            self.server = saved.server.clone();
+            self.username = saved.username.clone();
+            self.resume_saved_session(ctx, saved);
+        }
     }
 
     fn resume_saved_session(&mut self, ctx: &Context, saved: jellyfin::SavedSession) {
@@ -81,7 +90,7 @@ impl App {
         if self.busy {
             return;
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(feature = "webos")))]
         if self.server.is_empty() {
             self.notify("Jellyfin server is missing from url.txt");
             return;
@@ -102,7 +111,7 @@ impl App {
         while !uploaded && started.elapsed().as_millis() < 3 {
             let Ok(reply) = self.rx.try_recv() else { break };
             match reply {
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(all(target_arch = "wasm32", not(feature = "webos")))]
                 Reply::ConfiguredServer(server) => {
                     self.busy = false;
                     if let Some(server) = server {

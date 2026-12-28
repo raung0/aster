@@ -337,7 +337,7 @@ impl App {
             _ => {}
         }
         let dest = match self.keyboard_state.field {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "webos"))]
             Field::Server => &mut self.server,
             Field::Username => &mut self.username,
             Field::Password => &mut self.password,
@@ -394,9 +394,9 @@ impl Default for KeyboardState {
     fn default() -> Self {
         Self {
             visible: false,
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", not(feature = "webos")))]
             field: Field::Username,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "webos"))]
             field: Field::Server,
             slide: Spring::new(0.),
             shift: false,
