@@ -11,6 +11,7 @@ url = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+gethostname = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

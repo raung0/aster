@@ -362,9 +362,22 @@ impl Jellyfin {
         Ok(s)
     }
     fn authorization(&self) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        let device_name = gethostname::gethostname().to_string_lossy().into_owned();
+        #[cfg(target_arch = "wasm32")]
+        let device_name = String::from("Desktop");
+        let device_name: String = device_name
+            .chars()
+            .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\')
+            .collect();
+        let device_name = if device_name.is_empty() {
+            "Desktop"
+        } else {
+            &device_name
+        };
         let base = format!(
-            "MediaBrowser Client=\"aster\", Device=\"Desktop\", DeviceId=\"{}\", Version=\"0.1.0\"",
-            self.device
+            "MediaBrowser Client=\"aster\", Device=\"{}\", DeviceId=\"{}\", Version=\"0.1.0\"",
+            device_name, self.device
         );
         if self.token.is_empty() {
             base
