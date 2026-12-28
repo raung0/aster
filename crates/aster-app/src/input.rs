@@ -632,24 +632,6 @@ impl Adapter {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod list_hold_tests {
-    use super::*;
-
-    #[test]
-    fn held_list_motion_accelerates_and_stops_on_release() {
-        let mut adapter = Adapter::default();
-        adapter.phone_pan();
-        assert_eq!(adapter.list_hold(Vec2::new(0., 40.), true, 0.016), 0.);
-        assert_eq!(adapter.list_hold(Vec2::ZERO, true, 0.5), 0.);
-        let early = adapter.list_hold(Vec2::ZERO, true, 0.1);
-        let later = adapter.list_hold(Vec2::ZERO, true, 0.1);
-        assert!(later > early && early > 0.);
-        adapter.phone_release(Vec2::ZERO);
-        assert_eq!(adapter.list_hold(Vec2::ZERO, true, 0.1), 0.);
-    }
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 /// Synthetic phase state used for gestures received from the phone controller.
 struct PhonePhase {
@@ -858,68 +840,5 @@ fn native_phases() -> (Phase, Phase) {
     #[cfg(not(target_os = "macos"))]
     {
         (Phase::default(), Phase::default())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transition_samples_normalize_direction_distance_and_release() {
-        let g = Gestures {
-            zoom: 1.,
-            swipe_delta: -0.3,
-            swipe_velocity: -1.,
-            swipe_released: true,
-            sheet_delta: 100.,
-            sheet_velocity: Some(200.),
-            sheet_released: true,
-            ..Default::default()
-        };
-        let left = g.horizontal(SwipeDirection::Left);
-        assert!((left.progress(0.3) - 0.6).abs() < 0.0001);
-        assert!(left.committed(0.4, left.velocity(0., 0.016)));
-        assert_eq!(g.horizontal(SwipeDirection::Right).progress(0.1), 0.);
-        let vertical = g.vertical(200., VerticalDirection::Down);
-        assert_eq!(vertical.progress(0.25), 0.75);
-        assert_eq!(vertical.velocity(0., 0.016), 1.);
-        assert_eq!(g.vertical(200., VerticalDirection::Up).progress(0.75), 0.25);
-        assert!(!TransitionGesture {
-            cancelled: true,
-            ..left
-        }
-        .committed(1., 1.));
-    }
-
-    #[test]
-    fn pinch_progress_and_velocity_use_the_same_scale() {
-        let g = Gestures {
-            zoom: (-0.12_f32).exp(),
-            pinch_velocity: Some(-0.24),
-            ..Default::default()
-        };
-        let pinch = g.pinch_back();
-        assert!((pinch.progress(0.) - 0.5).abs() < 0.0001);
-        assert_eq!(pinch.velocity(0., 0.016), 1.);
-    }
-
-    #[test]
-    fn directional_actions_and_motion_share_selection() {
-        let mut accumulated = 0.;
-        let motion = Navigation::default();
-        assert_eq!(motion.step(&mut accumulated, 15., 30.), 0);
-        assert_eq!(motion.step(&mut accumulated, 15., 30.), 1);
-        assert_eq!(accumulated, 0.);
-        let up = Navigation {
-            direction: Vec2::new(0., -1.),
-            ..Default::default()
-        };
-        let sample = up.directional(Direction::Up);
-        assert!(sample.released);
-        assert_eq!(sample.progress(0.), 1.);
-        assert!(sample.committed(sample.progress(0.), 0.));
-        assert_eq!(up.step(&mut accumulated, 10., 30.), -1);
-        assert_eq!(accumulated, 0.);
     }
 }

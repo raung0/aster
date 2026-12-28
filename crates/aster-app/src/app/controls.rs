@@ -1028,16 +1028,8 @@ impl App {
                             4 => self.action(ctx, Action::Relative(10.)),
                             5 => self.volume_active = !self.volume_active,
                             6 => {
-                                if let (Some(api), Some(item)) =
-                                    (self.session.clone(), self.playback_item.clone())
-                                {
-                                    let mut changed = item.clone();
-                                    changed.user_data.is_favorite = !changed.user_data.is_favorite;
-                                    self.update_item(changed.clone());
-                                    self.playback_item = Some(changed);
-                                    self.job(ctx, async move {
-                                        Reply::Notice(api.favorite(&item).await)
-                                    });
+                                if let Some(item) = self.playback_item.clone() {
+                                    self.toggle_item_flag(ctx, item, ItemFlag::Favorite);
                                 }
                             }
                             7 => self.action(ctx, Action::Subtitle),

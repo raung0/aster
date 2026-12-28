@@ -296,26 +296,12 @@ impl App {
                 self.open_library_child(ctx, item);
             }
             0 | 1 => self.begin_play(ctx, item, i == 0),
-            2 => {
-                if let Some(api) = self.session.clone() {
-                    let mut changed = item.clone();
-                    changed.user_data.is_favorite = !changed.user_data.is_favorite;
-                    self.update_item(changed);
-                    self.job(ctx, async move { Reply::Notice(api.favorite(&item).await) });
-                }
-            }
+            2 => self.toggle_item_flag(ctx, item, ItemFlag::Favorite),
             3 => {
                 self.stop_video();
                 self.page = Page::Overview;
             }
-            4 => {
-                if let Some(api) = self.session.clone() {
-                    let mut changed = item.clone();
-                    changed.user_data.played = !changed.user_data.played;
-                    self.update_item(changed);
-                    self.job(ctx, async move { Reply::Notice(api.watched(&item).await) });
-                }
-            }
+            4 => self.toggle_item_flag(ctx, item, ItemFlag::Watched),
             _ => {}
         }
     }
@@ -323,40 +309,54 @@ impl App {
         let Some(api) = self.session.clone() else {
             return;
         };
-        let mut changed = item.clone();
-        match flag {
-            ItemFlag::Favorite => changed.user_data.is_favorite = !item.user_data.is_favorite,
-            ItemFlag::Watched => {
-                changed.user_data.played = !item.user_data.played;
-                if item.kind == "Season" {
-                    for episode in &mut self.episodes {
-                        if episode.parent_index_number == item.index_number {
-                            episode.user_data.played = changed.user_data.played;
-                        }
-                    }
-                }
-            }
+        if !self.pending_flags.insert(item.id.clone()) {
+            return;
         }
-        self.update_item(changed);
+        let generation = self.image_generation;
         self.job(ctx, async move {
-            Reply::Notice(match flag {
+            let result = match flag {
                 ItemFlag::Favorite => api.favorite(&item).await,
                 ItemFlag::Watched => api.watched(&item).await,
-            })
+            };
+            Reply::Flag(generation, item, flag, result)
         });
     }
 
-    pub(super) fn update_item(&mut self, changed: Item) {
-        for i in self
+    pub(super) fn apply_item_flag(&mut self, item: &Item, flag: ItemFlag) {
+        for current in self
             .items
             .iter_mut()
             .chain(self.selected.iter_mut())
+            .chain(self.playback_item.iter_mut())
+            .chain(self.resume.items.iter_mut())
+            .chain(
+                self.library_history
+                    .iter_mut()
+                    .flat_map(|page| page.items.iter_mut()),
+            )
             .chain(&mut self.seasons)
             .chain(&mut self.episodes)
         {
-            if i.id == changed.id {
-                *i = changed.clone();
+            if current.id == item.id {
+                match flag {
+                    ItemFlag::Favorite => {
+                        current.user_data.is_favorite = !item.user_data.is_favorite
+                    }
+                    ItemFlag::Watched => current.user_data.played = !item.user_data.played,
+                }
+            } else if matches!(flag, ItemFlag::Watched)
+                && item.kind == "Season"
+                && current.kind == "Episode"
+                && current.series_id == item.series_id
+                && current.parent_index_number == item.index_number
+            {
+                current.user_data.played = !item.user_data.played;
             }
+        }
+        self.warm_libraries.clear();
+        self.warm_requested.clear();
+        if self.favorite_only {
+            self.rebuild();
         }
     }
 }

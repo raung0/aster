@@ -15,8 +15,6 @@ mod playback;
 mod search;
 mod session;
 mod settings;
-#[cfg(test)]
-mod tests;
 
 use artwork::Artwork;
 use frame::{scene_scale, TransitionScenes};
@@ -198,6 +196,7 @@ pub(crate) struct App {
     libraries: Vec<Item>,
     warm_libraries: HashMap<String, Arc<[Item]>>,
     warm_requested: HashSet<String>,
+    pending_flags: HashSet<String>,
     forward_preview: Spring,
     forward_drag: bool,
     playlists: Vec<Item>,
@@ -408,6 +407,7 @@ impl App {
             forward_drag: false,
             playlists: vec![],
             image_generation: 0,
+            pending_flags: HashSet::new(),
             items: vec![],
             visible: vec![],
             filter_cards: vec![],

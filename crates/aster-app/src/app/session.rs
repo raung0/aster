@@ -17,6 +17,7 @@ pub(super) enum Reply {
     Trailer(String, JResult<Vec<Item>>),
     Image(String, JResult<ColorImage>),
     Notice(JResult<()>),
+    Flag(u64, Item, ItemFlag, JResult<()>),
     ScrubPreview(u64, i64, JResult<ColorImage>),
     ResumeItems(u64, JResult<Vec<Item>>),
     Playlists(u64, JResult<Vec<Item>>),
@@ -250,6 +251,15 @@ impl App {
                         }
                     }
                 }
+                Reply::Flag(generation, item, flag, result) => {
+                    if generation == self.image_generation && self.session.is_some() {
+                        self.pending_flags.remove(&item.id);
+                        match result {
+                            Ok(()) => self.apply_item_flag(&item, flag),
+                            Err(e) => self.notify(e),
+                        }
+                    }
+                }
                 Reply::Notice(Err(e)) => self.notify(e),
                 Reply::Notice(Ok(())) => {}
             }
@@ -264,6 +274,9 @@ impl App {
             self.notify("Could not remove saved session");
         }
         self.stop_video();
+        self.request = self.request.wrapping_add(1);
+        self.busy = false;
+        self.pending_flags.clear();
         if let Some(api) = self.session.take() {
             self.job(ctx, async move { Reply::Notice(api.logout().await) });
         }

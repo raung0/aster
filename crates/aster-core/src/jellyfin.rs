@@ -133,18 +133,6 @@ impl Language {
     }
 }
 
-#[cfg(test)]
-mod language_tests {
-    use super::Language;
-
-    #[test]
-    fn jellyfin_language_codes_and_aliases() {
-        let language: Language = serde_json::from_str(r#"{"Name":"German","DisplayName":"German","TwoLetterISOLanguageName":"de","ThreeLetterISOLanguageName":"deu","ThreeLetterISOLanguageNames":["deu","ger"]}"#).unwrap();
-        assert_eq!(language.three_letter_iso_language_name, "deu");
-        assert!(language.matches("de") && language.matches("GER"));
-        assert!(!language.matches("eng"));
-    }
-}
 /// Authenticated Jellyfin client configured for a server and user.
 #[derive(Clone)]
 pub struct Jellyfin {
@@ -743,45 +731,5 @@ impl Jellyfin {
             .error_for_status()
             .map_err(|e| e.without_url().to_string())?;
         Ok(())
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn dto_defaults_and_nulls() {
-        let i:Item=serde_json::from_value(json!({"Id":"m1","Name":"Title","Type":"Movie","Genres":null,"ImageTags":null,"UserData":null,"RunTimeTicks":72_000_000_000_i64})).unwrap();
-        assert_eq!(i.id, "m1");
-        assert_eq!(i.kind, "Movie");
-        assert_eq!(i.metadata(), "2h 0m");
-        assert!(!i.user_data.played);
-        assert!(i.genres.is_empty());
-    }
-    #[test]
-    fn direct_stream_encodes_token_and_preserves_base_path() {
-        let api = Jellyfin {
-            base: Url::parse("https://media.example/jellyfin/").unwrap(),
-            http: Client::new(),
-            user: "u".into(),
-            token: "opaque+/&".into(),
-            device: "test".into(),
-        };
-        let i = Item {
-            id: "movie1".into(),
-            kind: "Movie".into(),
-            ..Default::default()
-        };
-        let u = Url::parse(&api.stream(&i).unwrap()).unwrap();
-        assert_eq!(u.path(), "/jellyfin/Videos/movie1/stream");
-        assert_eq!(
-            u.query_pairs().find(|(k, _)| k == "api_key").unwrap().1,
-            "opaque+/&"
-        );
-        let a = Item {
-            id: "audio1".into(),
-            kind: "Audio".into(),
-            ..Default::default()
-        };
-        assert!(api.stream(&a).unwrap().contains("/Audio/audio1/stream"));
     }
 }

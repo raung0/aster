@@ -7,7 +7,7 @@ pub(super) struct Artwork {
     image_tx: crossbeam_channel::Sender<ImageJob>,
     textures: HashMap<String, (TextureHandle, f32)>,
     pending: HashSet<String>,
-    failed: HashSet<String>,
+    failed: HashMap<String, f32>,
 }
 
 impl Artwork {
@@ -34,7 +34,7 @@ impl Artwork {
             image_tx,
             textures: HashMap::new(),
             pending: HashSet::new(),
-            failed: HashSet::new(),
+            failed: HashMap::new(),
         }
     }
 
@@ -67,7 +67,8 @@ impl Artwork {
             return false;
         }
         let Ok(image) = result else {
-            self.failed.insert(key);
+            self.failed.insert(key, clock + 15.);
+            ctx.request_repaint_after(std::time::Duration::from_secs(15));
             return false;
         };
         // Evict the least recently requested texture before growing past the cap.
@@ -172,8 +173,11 @@ impl App {
             *last_used = self.clock;
             return (Some(texture.clone()), false);
         }
-        if self.artwork.failed.contains(&key) {
-            return (None, false);
+        if let Some(&retry_at) = self.artwork.failed.get(&key) {
+            if self.clock < retry_at {
+                return (None, false);
+            }
+            self.artwork.failed.remove(&key);
         }
         if self.artwork.pending.contains(&key) || self.artwork.pending.len() >= 48 {
             return (None, self.session.is_some());
