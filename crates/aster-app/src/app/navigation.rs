@@ -108,7 +108,10 @@ impl App {
                     self.quit_scroll.set(1.);
                 }
             }
-            Page::Login => {}
+            Page::Login => {
+                // Back dismisses an active quick connect login.
+                self.quick_connect = None;
+            }
         }
     }
 
@@ -127,6 +130,7 @@ impl App {
             Action::None => {}
             Action::Back => self.back(ctx),
             Action::Login => self.login(ctx),
+            Action::QuickConnect => self.quick_connect_toggle(ctx),
             Action::Developer => {
                 if cfg!(debug_assertions) {
                     self.developer_open = true;

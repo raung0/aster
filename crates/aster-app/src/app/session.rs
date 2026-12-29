@@ -9,6 +9,8 @@ pub(super) enum Reply {
     #[cfg(all(target_arch = "wasm32", not(feature = "webos")))]
     ConfiguredServer(Option<String>),
     Login(JResult<(Jellyfin, Vec<Item>)>),
+    QuickConnectStarted(JResult<(Jellyfin, jellyfin::QuickConnect)>),
+    QuickConnectPoll(JResult<jellyfin::QuickConnect>),
     Languages(u64, JResult<Vec<jellyfin::Language>>),
     Items(u64, JResult<Vec<Item>>),
     WarmLibrary(u64, String, JResult<Vec<Item>>),
@@ -90,6 +92,8 @@ impl App {
         if self.busy {
             return;
         }
+        // A password login replaces any active quick connect login.
+        self.quick_connect = None;
         #[cfg(all(target_arch = "wasm32", not(feature = "webos")))]
         if self.server.is_empty() {
             self.notify("Jellyfin server is missing from url.txt");
@@ -101,6 +105,56 @@ impl App {
         let p = self.password.clone();
         self.job(ctx, async move {
             Reply::Login(load_libraries(Jellyfin::connect(&s, &u, &p).await).await)
+        });
+    }
+
+    /// Start or cancel a quick connect login on the current server.
+    pub(super) fn quick_connect_toggle(&mut self, ctx: &Context) {
+        if self.quick_connect.is_some() {
+            self.quick_connect = None;
+            return;
+        }
+        if self.busy {
+            return;
+        }
+        #[cfg(all(target_arch = "wasm32", not(feature = "webos")))]
+        if self.server.is_empty() {
+            self.notify("Jellyfin server is missing from url.txt");
+            return;
+        }
+        let server = self.server.clone();
+        self.job(ctx, async move {
+            let result: JResult<(Jellyfin, jellyfin::QuickConnect)> = async {
+                let api = Jellyfin::client(&server)?;
+                let request = api.quick_connect_initiate().await?;
+                Ok((api, request))
+            }
+            .await;
+            Reply::QuickConnectStarted(result)
+        });
+    }
+
+    /// Drive quick connect polling from the frame loop; jobs must not sleep.
+    pub(super) fn quick_connect_poll(&mut self, ctx: &Context) {
+        let Some(qc) = &self.quick_connect else {
+            return;
+        };
+        // The server forgets requests after ten minutes.
+        if self.clock - qc.started_at > 600. {
+            self.quick_connect = None;
+            self.notify("Quick connect expired");
+            return;
+        }
+        if qc.polling || self.clock < qc.poll_at {
+            return;
+        }
+        let api = qc.api.clone();
+        let secret = qc.secret.clone();
+        if let Some(qc) = self.quick_connect.as_mut() {
+            qc.polling = true;
+        }
+        self.job(ctx, async move {
+            Reply::QuickConnectPoll(api.quick_connect_state(&secret).await)
         });
     }
 
@@ -133,6 +187,11 @@ impl App {
                     match r {
                         Ok((a, l)) => {
                             self.password.clear();
+                            self.quick_connect = None;
+                            if self.username.is_empty() {
+                                // Quick connect logins never typed a username.
+                                self.username = a.user_name.clone();
+                            }
                             self.session = Some(a.clone());
                             self.libraries = l;
                             self.menu_index = 0;
@@ -156,6 +215,53 @@ impl App {
                         Err(e) => self.notify(e),
                     }
                 }
+                Reply::QuickConnectStarted(r) => match r {
+                    Ok((api, request)) => {
+                        let url = format!(
+                            "{}/web/index.html#/quickconnect",
+                            self.server.trim_end_matches('/')
+                        );
+                        let qr = quick_connect_qr(ctx, &url);
+                        self.quick_connect = Some(QuickConnectLogin {
+                            api,
+                            secret: request.secret,
+                            code: request.code,
+                            url,
+                            qr,
+                            started_at: self.clock,
+                            poll_at: self.clock + 1.,
+                            polling: false,
+                        });
+                    }
+                    Err(e) => self.notify(e),
+                },
+                Reply::QuickConnectPoll(r) => match r {
+                    Ok(request) => {
+                        if let Some(qc) = &mut self.quick_connect {
+                            qc.polling = false;
+                            if request.authenticated {
+                                // Hand the authorized secret to the regular login flow.
+                                let api = qc.api.clone();
+                                let secret = qc.secret.clone();
+                                self.quick_connect = None;
+                                self.job(ctx, async move {
+                                    Reply::Login(
+                                        load_libraries(
+                                            api.quick_connect_authenticate(&secret).await,
+                                        )
+                                        .await,
+                                    )
+                                });
+                            } else {
+                                qc.poll_at = self.clock + 2.;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.quick_connect = None;
+                        self.notify(format!("Quick connect failed: {e}"));
+                    }
+                },
                 Reply::Languages(generation, result) => {
                     if generation == self.image_generation && self.session.is_some() {
                         match result {
@@ -315,6 +421,29 @@ impl App {
         self.page = Page::Login;
         self.keyboard_state.visible = true;
     }
+}
+
+/// Render the quick connect page URL as a QR code for scanning with a phone.
+#[cfg(not(target_arch = "wasm32"))]
+fn quick_connect_qr(ctx: &Context, url: &str) -> Option<TextureHandle> {
+    let code = qrcode::QrCode::new(url.as_bytes()).ok()?;
+    // QR readers expect a four-module quiet zone around the symbol.
+    let margin = 4;
+    let width = code.width() + margin * 2;
+    let mut pixels = ColorImage::new([width, width], Color32::WHITE);
+    for y in 0..code.width() {
+        for x in 0..code.width() {
+            if code[(x, y)] == qrcode::Color::Dark {
+                pixels[(x + margin, y + margin)] = Color32::BLACK;
+            }
+        }
+    }
+    Some(ctx.load_texture("quick-connect-qr", pixels, TextureOptions::NEAREST))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn quick_connect_qr(_ctx: &Context, _url: &str) -> Option<TextureHandle> {
+    None
 }
 
 async fn load_libraries(api: JResult<Jellyfin>) -> JResult<(Jellyfin, Vec<Item>)> {

@@ -293,6 +293,7 @@ impl eframe::App for App {
         self.clock += elapsed;
         let old_scope = (self.page, self.keyboard_state.visible);
         self.replies(ctx);
+        self.quick_connect_poll(ctx);
         self.controls_input(ctx, dt);
         #[cfg(not(target_arch = "wasm32"))]
         self.animate_controller_popup(dt);
@@ -1016,6 +1017,10 @@ impl eframe::App for App {
             if remaining > 0. {
                 ctx.request_repaint_after_secs(remaining);
             }
+        }
+        if self.quick_connect.is_some() {
+            // Keep the login page ticking so quick connect polls stay on schedule.
+            ctx.request_repaint_after_secs(0.5);
         }
     }
 }

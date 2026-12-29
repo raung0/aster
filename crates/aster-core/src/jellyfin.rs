@@ -139,6 +139,7 @@ pub struct Jellyfin {
     base: Url,
     http: Client,
     pub user: String,
+    pub user_name: String,
     token: String,
     device: String,
 }
@@ -232,6 +233,16 @@ struct Auth {
 #[serde(rename_all = "PascalCase")]
 struct AuthUser {
     id: String,
+    name: Option<String>,
+}
+/// A pending quick connect login request from the server.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct QuickConnect {
+    pub secret: String,
+    pub code: String,
+    #[serde(default)]
+    pub authenticated: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -252,7 +263,8 @@ where
 
 const FIELDS: &str = "Overview,Genres";
 impl Jellyfin {
-    fn client(server: &str) -> Result<Self> {
+    /// Create an unauthenticated client for a server, used for quick connect login.
+    pub fn client(server: &str) -> Result<Self> {
         let mut base = Url::parse(server.trim()).map_err(|e| e.to_string())?;
         if !matches!(base.scheme(), "http" | "https")
             || base.host_str().is_none()
@@ -298,6 +310,7 @@ impl Jellyfin {
             base,
             http,
             user: String::new(),
+            user_name: String::new(),
             token: String::new(),
             device,
         })
@@ -307,6 +320,7 @@ impl Jellyfin {
     pub fn restore(saved: SavedSession) -> Result<Self> {
         let mut s = Self::client(&saved.server)?;
         s.user = saved.user;
+        s.user_name = saved.username;
         s.token = saved.token;
         s.device = saved.device;
         Ok(s)
@@ -346,6 +360,51 @@ impl Jellyfin {
         let auth: Auth = io!(response.json())
             .map_err(|e| format!("Invalid Jellyfin login response: {}", e.without_url()))?;
         s.user = auth.user.id;
+        s.user_name = auth.user.name.unwrap_or_default();
+        s.token = auth.access_token;
+        Ok(s)
+    }
+    /// Start a quick connect login; returns the secret and user-facing code.
+    pub async fn quick_connect_initiate(&self) -> Result<QuickConnect> {
+        let response = io!(self
+            .http
+            .post(self.url("QuickConnect/Initiate")?)
+            .header(AUTHORIZATION, self.authorization())
+            .send())
+        .map_err(|e| format!("Connection failed: {}", e.without_url()))?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err("Quick connect is disabled on this server".into());
+        }
+        let response = response
+            .error_for_status()
+            .map_err(|e| e.without_url().to_string())?;
+        io!(response.json())
+            .map_err(|e| format!("Invalid quick connect response: {}", e.without_url()))
+    }
+    /// Poll a quick connect request until the user authorizes its code.
+    pub async fn quick_connect_state(&self, secret: &str) -> Result<QuickConnect> {
+        self.get("QuickConnect/Connect", &[("secret", secret)]).await
+    }
+    /// Finish a quick connect login and create a client for the authorized user.
+    pub async fn quick_connect_authenticate(&self, secret: &str) -> Result<Self> {
+        let mut s = Self::client(self.base.as_str())?;
+        let response = io!(s
+            .http
+            .post(s.url("Users/AuthenticateWithQuickConnect")?)
+            .header(AUTHORIZATION, s.authorization())
+            .json(&json!({ "Secret": secret }))
+            .send())
+        .map_err(|e| format!("Connection failed: {}", e.without_url()))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!(
+                "Login refused: {status}. The quick connect request may have expired."
+            ));
+        }
+        let auth: Auth = io!(response.json())
+            .map_err(|e| format!("Invalid Jellyfin login response: {}", e.without_url()))?;
+        s.user = auth.user.id;
+        s.user_name = auth.user.name.unwrap_or_default();
         s.token = auth.access_token;
         Ok(s)
     }
