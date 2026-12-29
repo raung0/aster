@@ -57,6 +57,18 @@ struct ResumeArtwork {
     row: f32,
 }
 
+/// Active quick connect login: server client, pending request, and display state.
+struct QuickConnectLogin {
+    api: Jellyfin,
+    secret: String,
+    code: String,
+    url: String,
+    qr: Option<TextureHandle>,
+    started_at: f32,
+    poll_at: f32,
+    polling: bool,
+}
+
 const MENU_SUBMENUS: [(Page, &str); 2] = [
     (Page::Settings, "settings"),
     (Page::ContinueWatching, "continue watching"),
@@ -117,6 +129,7 @@ enum Action {
     Field(Field),
     Key(String),
     Login,
+    QuickConnect,
     Logout,
     ToggleFull,
     Quit,
@@ -193,6 +206,8 @@ pub(crate) struct App {
     password: String,
     query: String,
     session: Option<Jellyfin>,
+    // Active quick connect login, shown on the login page.
+    quick_connect: Option<QuickConnectLogin>,
     libraries: Vec<Item>,
     warm_libraries: HashMap<String, Arc<[Item]>>,
     warm_requested: HashSet<String>,
@@ -400,6 +415,7 @@ impl App {
             password: String::new(),
             query: String::new(),
             session: None,
+            quick_connect: None,
             libraries: vec![],
             warm_libraries: HashMap::new(),
             warm_requested: HashSet::new(),

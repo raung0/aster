@@ -29,6 +29,9 @@ fn search_field_outline(p: &Painter, rr: Rect, s: f32, t: f32, focused: bool) {
 
 impl App {
     pub(super) fn login_ui(&self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+        if self.quick_connect.is_some() {
+            return self.quick_connect_ui(ui, p, r, s);
+        }
         let x = r.left() + r.width() * 0.12;
         let y = r.top() + r.height() * 0.09;
         label_with_glow_mode(
@@ -107,7 +110,81 @@ impl App {
         {
             a = Action::Login;
         }
+        let quick = Rect::from_min_size(
+            pos2(x + 250. * s, y + (90. + count as f32 * 57.) * s),
+            vec2(260. * s, MENU_ROW_HEIGHT * s),
+        );
+        if row(
+            ui,
+            p,
+            quick,
+            "quick connect",
+            MENU_FONT_SIZE * s,
+            false,
+            "quick-connect",
+            1.,
+        ) {
+            a = Action::QuickConnect;
+        }
         a
+    }
+
+    /// Render the active quick connect login panel instead of the login form.
+    pub(super) fn quick_connect_ui(&self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
+        let Some(qc) = &self.quick_connect else {
+            return Action::None;
+        };
+        let x = r.left() + r.width() * 0.12;
+        let y = r.top() + r.height() * 0.09;
+        label(p, pos2(x, y), "quick connect", 52. * s, 1., true);
+        label(
+            p,
+            pos2(x, y + 54. * s),
+            "enter this code on your Jellyfin server",
+            22. * s,
+            0.65,
+            false,
+        );
+        label(p, pos2(x, y + 120. * s), &qc.code, 72. * s, 1., false);
+        label(p, pos2(x, y + 220. * s), &qc.url, 22. * s, 0.8, false);
+        if let Some(texture) = &qc.qr {
+            let size = (300. * s).min(r.height() * 0.45).min(r.width() * 0.35);
+            let qr = Rect::from_min_size(
+                pos2(r.right() - r.width() * 0.12 - size, y + 100. * s),
+                Vec2::splat(size),
+            );
+            p.image(
+                texture.id(),
+                qr,
+                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                Color32::WHITE,
+            );
+        }
+        label(
+            p,
+            pos2(x, y + 270. * s),
+            "waiting for authorization…",
+            22. * s,
+            0.6,
+            false,
+        );
+        let cancel = Rect::from_min_size(
+            pos2(x, y + 320. * s),
+            vec2(230. * s, MENU_ROW_HEIGHT * s),
+        );
+        if row(
+            ui,
+            p,
+            cancel,
+            "cancel",
+            MENU_FONT_SIZE * s,
+            false,
+            "quick-connect-cancel",
+            1.,
+        ) {
+            return Action::Back;
+        }
+        Action::None
     }
 
     pub(super) fn filter_ui(&mut self, ui: &mut Ui, p: &Painter, r: Rect, s: f32) -> Action {
